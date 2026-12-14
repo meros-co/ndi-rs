@@ -1,11 +1,11 @@
 name: NDI SDK
 description: >-
-  Installs the NDI SDK for Apple, Android or Linux from NDI's public downloads,
-  which accepts the NDI SDK license, and points meros-ndi at it. The download
+  Installs the NDI SDK for Apple, Android, Linux or Windows from NDI's public
+  downloads, which accepts the NDI SDK license, and points meros-ndi at it. The download
   is cached between runs and fetched again when NDI publishes a new one.
 inputs:
   platform:
-    description: "apple (macOS, iOS and tvOS), android or linux"
+    description: "apple (macOS, iOS and tvOS), android, linux or windows (x64)"
     required: true
 runs:
   using: composite
@@ -18,14 +18,16 @@ runs:
           apple)   url=https://downloads.ndi.tv/SDK/NDI_SDK_Mac/Install_NDI_SDK_v6_Apple.pkg ;;
           android) url=https://downloads.ndi.tv/SDK/NDI_SDK_Android/Install_NDI_SDK_v6_Android.tar.gz ;;
           linux)   url=https://downloads.ndi.tv/SDK/NDI_SDK_Linux/Install_NDI_SDK_v6_Linux.tar.gz ;;
-          *) echo "::error::platform must be apple, android or linux, not '${{ inputs.platform }}'"; exit 1 ;;
+          windows) url=https://downloads.ndi.tv/SDK/NDI_SDK/NDI%206%20SDK.exe ;;
+          *) echo "::error::platform must be apple, android, linux or windows, not '${{ inputs.platform }}'"; exit 1 ;;
         esac
         # The ETag changes when NDI publishes a new SDK at the same URL.
         etag=$(curl -fsSI "$url" | tr -d '\r' | awk 'tolower($1) == "etag:" { print $2 }' | tr -dc 'A-Za-z0-9-')
         dir="$RUNNER_TEMP/ndi-sdk-download"
         echo "url=$url" >> "$GITHUB_OUTPUT"
         echo "dir=$dir" >> "$GITHUB_OUTPUT"
-        echo "file=$dir/${url##*/}" >> "$GITHUB_OUTPUT"
+        name=${url##*/}
+        echo "file=$dir/${name//%20/_}" >> "$GITHUB_OUTPUT"
         echo "key=ndi-sdk-${{ inputs.platform }}-${etag:-$(date +%Y-%m)}" >> "$GITHUB_OUTPUT"
     - uses: actions/cache@v4
       with:
@@ -42,6 +44,11 @@ runs:
           curl -fsSL --retry 3 -o "$FILE" "$URL"
         fi
         case "${{ inputs.platform }}" in
+          windows)
+            # Installed by the next step, which runs the installer from
+            # PowerShell (Git Bash would rewrite its /SWITCHES as paths).
+            exit 0
+            ;;
           apple)
             sudo installer -pkg "$FILE" -target / > /dev/null
             sdk="/Library/NDI SDK for Apple"
@@ -74,3 +81,24 @@ runs:
         esac
         # Fail rather than build without NDI if the SDK isn't found.
         echo "NDI_REQUIRE_SDK=1" >> "$GITHUB_ENV"
+    - name: Install the NDI SDK (Windows)
+      if: inputs.platform == 'windows'
+      shell: pwsh
+      env:
+        FILE: ${{ steps.download.outputs.file }}
+      run: |
+        # NDI's installer is an Inno Setup one: /VERYSILENT installs without
+        # showing its pages (the license agreement among them) into /DIR.
+        $sdk = Join-Path $env:RUNNER_TEMP 'NDI 6 SDK'
+        $p = Start-Process -FilePath $env:FILE -Wait -PassThru -ArgumentList `
+          '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', "/DIR=`"$sdk`""
+        if ($p.ExitCode -ne 0) { throw "the NDI SDK installer exited with $($p.ExitCode)" }
+        # What meros-ndi builds against (the header and the x64 import
+        # library) and what an app ships beside its executable (the runtime
+        # DLL and its licenses file).
+        foreach ($f in 'Include/Processing.NDI.Lib.h', 'Lib/x64/Processing.NDI.Lib.x64.lib',
+                       'Bin/x64/Processing.NDI.Lib.x64.dll', 'Bin/x64/Processing.NDI.Lib.Licenses.txt') {
+          if (-not (Test-Path -LiteralPath (Join-Path $sdk $f))) { throw "the NDI SDK has no $f" }
+        }
+        "NDI_SDK_DIR=$sdk" >> $env:GITHUB_ENV
+        "NDI_REQUIRE_SDK=1" >> $env:GITHUB_ENV
