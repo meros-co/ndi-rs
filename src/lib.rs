@@ -23,7 +23,7 @@ mod receive;
 mod send;
 
 pub use find::{Finder, SourceWatch, watch_sources};
-pub use receive::{Bandwidth, Capture, Receiver};
+pub use receive::{Bandwidth, Capture, Receiver, packed};
 pub use send::{
     AudioFrame, FloatAudioFrame, PixelFormat, Sender, Tally, TallyPoll, Timecode, VideoFrame,
 };

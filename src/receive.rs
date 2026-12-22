@@ -17,7 +17,8 @@ pub enum Bandwidth {
 /// One result of [`Receiver::capture`].
 #[derive(Debug)]
 pub enum Capture {
-    /// A raw UYVY frame: `stride * height` bytes, `stride >= width * 2`.
+    /// A raw UYVY frame of `stride * height` bytes. Rows arrive unpadded:
+    /// `stride` is `width * 2`.
     Video {
         data: Vec<u8>,
         width: i32,
@@ -42,6 +43,26 @@ pub enum Capture {
     Nothing,
     /// The SDK reported a receive error; the connection is unusable.
     Error,
+}
+
+/// Packs `height` rows of `stride` bytes down to `row` bytes each. Rows
+/// without padding are returned as they are.
+pub fn packed(data: Vec<u8>, row: usize, stride: usize, height: usize) -> Vec<u8> {
+    if stride <= row || height == 0 {
+        return data;
+    }
+    let mut out = Vec::with_capacity(row * height);
+    for line in data.chunks(stride).take(height) {
+        out.extend_from_slice(&line[..row.min(line.len())]);
+    }
+    out
+}
+
+/// An SDK timestamp (100 ns units) in microseconds. Never overflows: a sender
+/// without a clock leaves it undefined, which is `i64::MAX`.
+#[cfg(any(has_ndi, test))]
+fn micros(timestamp: i64) -> i64 {
+    timestamp / 10
 }
 
 /// A connection to one NDI source by name.
@@ -120,7 +141,7 @@ impl Receiver {
                 };
                 ffi::NDIlib_util_audio_to_interleaved_16s_v3(&audio, &mut dst);
                 let (sample_rate, channels) = (audio.sample_rate, audio.no_channels);
-                let pts_us = audio.timestamp * 10 / 100; // 100ns ticks → µs
+                let pts_us = micros(audio.timestamp);
                 ffi::NDIlib_recv_free_audio_v3(self.recv, &audio);
                 Capture::Audio {
                     pcm,
@@ -130,14 +151,15 @@ impl Receiver {
                 }
             } else if frame_type == ffi::NDIlib_frame_type_video {
                 let stride = video.__bindgen_anon_1.line_stride_in_bytes as usize;
-                let size = stride * video.yres as usize;
-                let data = std::slice::from_raw_parts(video.p_data, size).to_vec();
+                let height = video.yres as usize;
+                let row = video.xres as usize * 2;
+                let data = std::slice::from_raw_parts(video.p_data, stride * height).to_vec();
                 let capture = Capture::Video {
-                    data,
+                    data: packed(data, row, stride, height),
                     width: video.xres,
                     height: video.yres,
-                    stride,
-                    pts_us: video.timestamp * 10 / 100, // 100ns ticks → µs
+                    stride: stride.min(row),
+                    pts_us: micros(video.timestamp),
                     timecode: video.timecode,
                 };
                 ffi::NDIlib_recv_free_video_v2(self.recv, &video);
@@ -183,5 +205,24 @@ impl Drop for Receiver {
         unsafe {
             ffi::NDIlib_recv_destroy(self.recv)
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn padding_is_dropped_from_every_row() {
+        // Two rows of 4 bytes, each padded to 6; the last one cut short.
+        let data = vec![1, 2, 3, 4, 0, 0, 5, 6, 7, 8];
+        assert_eq!(packed(data, 4, 6, 2), [1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(packed(vec![1, 2, 3, 4], 4, 4, 1), [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn an_undefined_timestamp_does_not_overflow() {
+        assert_eq!(micros(15_000), 1_500);
+        assert_eq!(micros(i64::MAX), i64::MAX / 10);
     }
 }
