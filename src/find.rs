@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 #[cfg(has_ndi)]
 use crate::ffi;
@@ -67,6 +68,23 @@ impl Finder {
         Vec::new()
     }
 
+    /// Waits up to `timeout_ms` for a source whose name `is_it` accepts, and
+    /// returns its full name. One already on the list is returned at once.
+    pub fn wait_for(&self, timeout_ms: u32, is_it: impl Fn(&str) -> bool) -> Option<String> {
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms.into());
+        loop {
+            if let Some(name) = self.sources().into_iter().find(|s| is_it(s)) {
+                return Some(name);
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return None;
+            }
+            // In short waits: a change just before one doesn't end it.
+            self.wait_for_change((left.as_millis() as u32 + 1).min(WAIT_MS));
+        }
+    }
+
     /// Waits up to `timeout_ms` for the list to change; true when it did.
     pub fn wait_for_change(&self, timeout_ms: u32) -> bool {
         #[cfg(has_ndi)]
@@ -105,7 +123,8 @@ impl Drop for SourceWatch {
     }
 }
 
-/// How often the watch thread checks for a stop while nothing changes.
+/// The longest single wait for a change: how often the watch thread checks
+/// for a stop, and [`Finder::wait_for`] looks again.
 const WAIT_MS: u32 = 250;
 
 /// Calls `on_change` with the full, sorted list of sources whenever a source
@@ -150,7 +169,6 @@ pub fn watch_sources(
 mod tests {
     use super::*;
     use std::sync::Mutex;
-    use std::time::{Duration, Instant};
 
     fn until(deadline: Duration, ok: impl Fn() -> bool) -> bool {
         let start = Instant::now();
@@ -161,6 +179,23 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         ok()
+    }
+
+    /// Waiting for a source returns its full name as soon as it's there, and
+    /// gives up on time for one that never comes.
+    #[test]
+    #[ignore = "finds its sender through NDI discovery (multicast); run with --ignored"]
+    fn a_named_source_is_waited_for() {
+        let finder = Finder::new().expect("finder");
+        let start = Instant::now();
+        assert_eq!(finder.wait_for(300, |s| s.contains("no such source")), None);
+        assert!((300..2_000).contains(&start.elapsed().as_millis()));
+        let name = format!("finder-wait-{}", std::process::id());
+        let _sender = crate::Sender::new(&name).expect("sender");
+        let full = finder.wait_for(10_000, |s| s.ends_with(&format!("({name})")));
+        assert!(full.is_some());
+        // Now listed: no wait at all.
+        assert_eq!(finder.wait_for(0, |s| s.contains(&name)), full);
     }
 
     /// A local sender appears in the watch, and its removal is reported.

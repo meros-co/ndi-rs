@@ -4,7 +4,7 @@
 //! - [`configure`] writes the SDK config (machine name, discovery server,
 //!   adapter) and must run before the first NDI call.
 //! - [`discover_sources`] lists sources on the network once; [`Finder`] keeps
-//!   discovery running, and [`watch_sources`] reports the list whenever a
+//!   discovery running and can wait for one ([`Finder::wait_for`]), and [`watch_sources`] reports the list whenever a
 //!   source appears or goes away.
 //! - [`Receiver`] receives one source. The SDK decodes NDI HX internally, so
 //!   video arrives raw (UYVY) and audio as interleaved 16-bit PCM.
@@ -242,16 +242,10 @@ mod loopback_tests {
     use std::time::{Duration, Instant};
 
     fn connect_to(sender_name: &str) -> Option<Receiver> {
-        let deadline = Instant::now() + Duration::from_secs(15);
-        while Instant::now() < deadline {
-            if let Some(full) = discover_sources(1000)
-                .into_iter()
-                .find(|s| s.ends_with(&format!("({sender_name})")))
-            {
-                return Receiver::connect(&full, Bandwidth::Highest).ok();
-            }
-        }
-        None
+        let full = Finder::new()
+            .ok()?
+            .wait_for(15_000, |s| s.ends_with(&format!("({sender_name})")))?;
+        Receiver::connect(&full, Bandwidth::Highest).ok()
     }
 
     fn uyvy_grey(width: u32, height: u32) -> Vec<u8> {
