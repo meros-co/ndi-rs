@@ -299,6 +299,71 @@ mod loopback_tests {
         panic!("no video frame arrived");
     }
 
+    /// Float audio arrives with its own timecode, and video with the declared
+    /// frame rate and without the padding it was sent with.
+    #[test]
+    #[ignore = "finds its sender through NDI discovery (multicast); run with --ignored"]
+    fn audio_timecode_and_the_declared_frame_rate_reach_the_receiver() {
+        if !AVAILABLE {
+            eprintln!("NDI SDK not linked - skipping");
+            return;
+        }
+        let name = format!("meros-ndi av {}", std::process::id());
+        let mut sender = Sender::new(&name).unwrap();
+        let mut recv = connect_to(&name).expect("sender not discovered");
+        let (w, h, stride) = (64u32, 36u32, 144u32);
+        // 0x80 pixels, 0xFF padding.
+        let mut pixels = vec![0xFFu8; (stride * h) as usize];
+        for row in pixels.chunks_mut(stride as usize) {
+            row[..(w * 2) as usize].fill(0x80);
+        }
+        let tone = [0.25f32, -0.5, 0.0, 0.125].repeat(480);
+        let timecode = Timecode::Ticks(36_000_000_123);
+        let (mut video, mut audio) = (false, false);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !(video && audio) && Instant::now() < deadline {
+            sender.send_video_frame(&VideoFrame {
+                pixels: &pixels,
+                width: w,
+                height: h,
+                stride,
+                format: PixelFormat::Uyvy,
+                fps_n: 24_000,
+                fps_d: 1001,
+                timecode,
+            });
+            sender.send_float_audio_frame(&FloatAudioFrame {
+                pcm: &tone,
+                channels: 4,
+                sample_rate: 44_100,
+                timecode,
+            });
+            for _ in 0..3 {
+                match recv.capture(50) {
+                    Capture::Video { data, stride, frame_rate, .. } => {
+                        assert_eq!(frame_rate, (24_000, 1001));
+                        assert_eq!((stride, data.len()), (128, 128 * 36));
+                        // (NDI is lossy: grey, not the padding's white.)
+                        assert!(data.iter().all(|b| b.abs_diff(0x80) < 8));
+                        video = true;
+                    }
+                    Capture::Audio { pcm, sample_rate, channels, timecode, .. }
+                        if !pcm.is_empty() =>
+                    {
+                        assert_eq!((sample_rate, channels), (44_100, 4));
+                        assert_eq!(timecode, 36_000_000_123);
+                        for (got, want) in pcm.iter().zip([8192, -16384, 0, 4096]) {
+                            assert!(got.abs_diff(want) <= 1, "{:?}", &pcm[..4]);
+                        }
+                        audio = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert!(video && audio, "video {video}, audio {audio}");
+    }
+
     /// Tally a receiver sets reaches the sender, for program and preview.
     #[test]
     #[ignore = "finds its sender through NDI discovery (multicast); run with --ignored"]

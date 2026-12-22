@@ -29,6 +29,8 @@ pub enum Capture {
         /// The sender's timecode in 100 ns units (see
         /// [`Timecode`](crate::Timecode)).
         timecode: i64,
+        /// The frame rate the sender declares, as numerator and denominator.
+        frame_rate: (i32, i32),
     },
     /// Interleaved 16-bit PCM at the sender's rate and channel count. May be
     /// empty.
@@ -38,6 +40,8 @@ pub enum Capture {
         channels: i32,
         /// Sender timestamp in microseconds.
         pts_us: i64,
+        /// The sender's timecode in 100 ns units, on the video's clock.
+        timecode: i64,
     },
     /// Nothing arrived before the timeout (or only metadata/status).
     Nothing,
@@ -141,13 +145,14 @@ impl Receiver {
                 };
                 ffi::NDIlib_util_audio_to_interleaved_16s_v3(&audio, &mut dst);
                 let (sample_rate, channels) = (audio.sample_rate, audio.no_channels);
-                let pts_us = micros(audio.timestamp);
+                let (pts_us, timecode) = (micros(audio.timestamp), audio.timecode);
                 ffi::NDIlib_recv_free_audio_v3(self.recv, &audio);
                 Capture::Audio {
                     pcm,
                     sample_rate,
                     channels,
                     pts_us,
+                    timecode,
                 }
             } else if frame_type == ffi::NDIlib_frame_type_video {
                 let stride = video.__bindgen_anon_1.line_stride_in_bytes as usize;
@@ -161,6 +166,7 @@ impl Receiver {
                     stride: stride.min(row),
                     pts_us: micros(video.timestamp),
                     timecode: video.timecode,
+                    frame_rate: (video.frame_rate_N, video.frame_rate_D),
                 };
                 ffi::NDIlib_recv_free_video_v2(self.recv, &video);
                 capture
