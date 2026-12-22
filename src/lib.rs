@@ -8,7 +8,7 @@
 //!   source appears or goes away.
 //! - [`Receiver`] receives one source. The SDK decodes NDI HX internally, so
 //!   video arrives raw (UYVY) and audio as interleaved 16-bit PCM.
-//! - [`Sender`] publishes a source from UYVY/UYVA video and 16-bit audio,
+//! - [`Sender`] publishes a source from UYVY/UYVA video and 16-bit or float audio,
 //!   each frame carrying the caller's [`Timecode`], and reports the
 //!   program/preview [`Tally`] its receivers set.
 //!
@@ -24,7 +24,9 @@ mod send;
 
 pub use find::{Finder, SourceWatch, watch_sources};
 pub use receive::{Bandwidth, Capture, Receiver};
-pub use send::{AudioFrame, PixelFormat, Sender, Tally, TallyPoll, Timecode, VideoFrame};
+pub use send::{
+    AudioFrame, FloatAudioFrame, PixelFormat, Sender, Tally, TallyPoll, Timecode, VideoFrame,
+};
 
 /// Whether this build links the NDI SDK.
 pub const AVAILABLE: bool = cfg!(has_ndi);

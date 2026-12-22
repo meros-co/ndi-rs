@@ -81,6 +81,18 @@ pub struct AudioFrame<'a> {
     pub timecode: Timecode,
 }
 
+/// Interleaved 32-bit float PCM, full scale at 1.0, for
+/// [`Sender::send_float_audio_frame`]. NDI carries float, so nothing is
+/// rounded on the way.
+#[derive(Debug, Clone, Copy)]
+pub struct FloatAudioFrame<'a> {
+    /// `samples * channels` values, channel-interleaved.
+    pub pcm: &'a [f32],
+    pub channels: u32,
+    pub sample_rate: u32,
+    pub timecode: Timecode,
+}
+
 /// Tally reported by the receivers watching a sender.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Tally {
@@ -99,9 +111,21 @@ pub struct TallyPoll {
     pub changed: bool,
 }
 
+/// Interleaved `samples` as planar float (channel after channel), each scaled
+/// by `scale`. An incomplete last frame is dropped.
+fn planar<S: Copy>(samples: &[S], scale: impl Fn(S) -> f32, channels: u32) -> Vec<f32> {
+    let channels = channels.max(1) as usize;
+    let no_samples = samples.len() / channels;
+    let mut planar = Vec::with_capacity(no_samples * channels);
+    for c in 0..channels {
+        planar.extend((0..no_samples).map(|i| scale(samples[i * channels + c])));
+    }
+    planar
+}
+
 /// One NDI sender. Video goes in as UYVY (or UYVA, UYVY followed by an
 /// alpha plane) because the mobile SDKs silently drop RGBA; audio as
-/// interleaved 16-bit PCM.
+/// interleaved 16-bit or float PCM.
 pub struct Sender {
     #[cfg(has_ndi)]
     instance: ffi::NDIlib_send_instance_t,
@@ -247,28 +271,45 @@ impl Sender {
     /// Sends interleaved 16-bit PCM of any channel count and rate with its
     /// own timecode, converted to NDI's planar float.
     pub fn send_audio_frame(&mut self, frame: &AudioFrame) {
-        let channels = frame.channels.max(1) as usize;
-        let no_samples = frame.pcm.len() / channels;
-        if no_samples == 0 {
+        let format = (frame.channels, frame.sample_rate);
+        self.send_samples(frame.pcm, |s| s as f32 / 32768.0, format, frame.timecode);
+    }
+
+    /// Sends interleaved float PCM of any channel count and rate with its own
+    /// timecode, as NDI's planar float.
+    pub fn send_float_audio_frame(&mut self, frame: &FloatAudioFrame) {
+        let format = (frame.channels, frame.sample_rate);
+        self.send_samples(frame.pcm, |s| s, format, frame.timecode);
+    }
+
+    /// Sends interleaved `samples`, scaled by `scale`, as NDI's planar float.
+    fn send_samples<S: Copy>(
+        &mut self,
+        samples: &[S],
+        scale: impl Fn(S) -> f32,
+        (channels, sample_rate): (u32, u32),
+        timecode: Timecode,
+    ) {
+        let planar = planar(samples, scale, channels);
+        if planar.is_empty() {
             return;
         }
+        #[cfg(not(has_ndi))]
+        let _ = (sample_rate, timecode);
         #[cfg(has_ndi)]
         unsafe {
-            let mut planar = vec![0f32; no_samples * channels];
-            for i in 0..no_samples {
-                for c in 0..channels {
-                    planar[c * no_samples + i] = frame.pcm[i * channels + c] as f32 / 32768.0;
-                }
-            }
+            let mut planar = planar;
+            let channels = channels.max(1) as usize;
+            let no_samples = planar.len() / channels;
             let mut audio: ffi::NDIlib_audio_frame_v2_t = Default::default();
-            audio.sample_rate = frame.sample_rate as i32;
+            audio.sample_rate = sample_rate as i32;
             audio.no_channels = channels as i32;
             audio.no_samples = no_samples as i32;
             audio.p_data = planar.as_mut_ptr();
             audio.channel_stride_in_bytes = (no_samples * 4) as i32;
             // The caller's clock (100 ns units), shared with the video frames
             // so the receiver aligns A/V instead of using arrival time.
-            audio.timecode = frame.timecode.ticks();
+            audio.timecode = timecode.ticks();
             ffi::NDIlib_send_send_audio_v2(self.instance, &audio);
         }
     }
@@ -316,5 +357,19 @@ impl Drop for Sender {
         unsafe {
             ffi::NDIlib_send_destroy(self.instance)
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::planar;
+
+    #[test]
+    fn audio_is_laid_out_channel_after_channel() {
+        let got = planar(&[16384i16, -32768, 0, 8192, 1], |s| s as f32 / 32768.0, 2);
+        assert_eq!(got, [0.5, 0.0, -1.0, 0.25]);
+        // Float passes through untouched, finer than 16 bits and past full scale.
+        assert_eq!(planar(&[0.1f32, 1.5], |s| s, 1), [0.1, 1.5]);
+        assert!(planar(&[1.0f32], |s| s, 2).is_empty());
     }
 }
