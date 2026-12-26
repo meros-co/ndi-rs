@@ -15,6 +15,8 @@
 //! When the SDK is not linked for the target ([`AVAILABLE`] is false) every
 //! call reports NDI as unavailable instead of failing to compile.
 
+#[cfg(all(has_ndi, any(target_os = "ios", target_os = "tvos")))]
+mod apple_link;
 #[cfg(has_ndi)]
 pub mod ffi;
 

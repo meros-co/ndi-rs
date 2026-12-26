@@ -72,7 +72,12 @@ only). This carries:
 - **Windows:** `/DELAYLOAD` of the NDI DLL. Without it the DLL loads at
   process start, before `configure` has written its config, and the machine
   name and adapter settings are silently ignored.
-- **iOS:** clang's compiler-rt, which libndi needs and rustc does not link.
+- **iOS and tvOS:** clang's compiler-rt, which libndi needs and rustc does not
+  link. (Xcode adds it itself.)
+
+An iOS or tvOS app that links the static library lists no frameworks and no
+libc++ for NDI: the library asks the linker for them itself
+(`src/apple_link.rs`). A macOS app links and ships the SDK's `libndi.dylib`.
 
 `DEP_NDI_HAS_NDI=1` tells a dependent's build script that the SDK is linked.
 

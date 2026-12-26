@@ -29,7 +29,8 @@ fn main() {
         link_ndi_android();
         true
     } else if let Some(platform) = AppleStatic::for_target(&target_os, &target_abi) {
-        // Frameworks the static libndi depends on.
+        // Frameworks the static libndi depends on, for what rustc links itself;
+        // src/apple_link.rs asks for them in a static library.
         for framework in ["AudioToolbox", "Foundation", "AVFoundation", "Network", "Accelerate"] {
             println!("cargo:rustc-link-lib=framework={framework}");
         }

@@ -3,6 +3,10 @@
 #[cfg(has_ndi)]
 use crate::ffi;
 
+#[cfg(all(has_ndi, any(target_os = "ios", target_os = "tvos")))]
+#[used]
+static LINKED: &u8 = &crate::apple_link::REQUESTS;
+
 /// The timecode NDI carries with a sent frame.
 ///
 /// NDI timecode is a 64-bit count of 100 ns units chosen by the sender, kept

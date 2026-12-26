@@ -9,6 +9,10 @@ use std::time::{Duration, Instant};
 #[cfg(has_ndi)]
 use crate::ffi;
 
+#[cfg(all(has_ndi, any(target_os = "ios", target_os = "tvos")))]
+#[used]
+static LINKED: &u8 = &crate::apple_link::REQUESTS;
+
 /// Keeps NDI discovery running for as long as it lives, so the list is
 /// already current when asked for, rather than after a fresh wait.
 pub struct Finder {

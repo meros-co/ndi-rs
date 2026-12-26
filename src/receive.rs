@@ -4,6 +4,10 @@
 #[cfg(has_ndi)]
 use crate::ffi;
 
+#[cfg(all(has_ndi, any(target_os = "ios", target_os = "tvos")))]
+#[used]
+static LINKED: &u8 = &crate::apple_link::REQUESTS;
+
 /// NDI bandwidth tier: full quality, or the sender's low-bandwidth preview
 /// stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
