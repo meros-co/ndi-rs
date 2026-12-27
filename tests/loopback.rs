@@ -1,0 +1,221 @@
+//! Senders, finders and receivers on this machine, through the real SDK. The
+//! SDK reads its configuration as it loads, so `.cargo/config.toml` names the
+//! one that keeps discovery on 127.0.0.1, without multicast
+//! (`tests/ndi/ndi-config.v1.json`).
+//!
+//! Its own test program, because `configure`'s tests change the variable that
+//! names the configuration.
+#![cfg(has_ndi)]
+
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use meros_ndi::*;
+
+/// A sender comes up and starts with no receivers.
+#[test]
+fn a_sender_starts_with_no_receivers() {
+    let sender = Sender::new("meros-ndi unit test").unwrap();
+    assert_eq!(sender.connections(), 0);
+}
+
+fn until(deadline: Duration, ok: impl Fn() -> bool) -> bool {
+    let start = Instant::now();
+    while start.elapsed() < deadline {
+        if ok() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    ok()
+}
+
+/// Waiting for a source returns its full name as soon as it's there, and
+/// gives up on time for one that never comes.
+#[test]
+fn a_named_source_is_waited_for() {
+    let finder = Finder::new().expect("finder");
+    let start = Instant::now();
+    assert_eq!(finder.wait_for(300, |s| s.contains("no such source")), None);
+    assert!((300..2_000).contains(&start.elapsed().as_millis()));
+    let name = format!("finder-wait-{}", std::process::id());
+    let _sender = Sender::new(&name).expect("sender");
+    let full = finder.wait_for(10_000, |s| s.ends_with(&format!("({name})")));
+    assert!(full.is_some());
+    // Now listed: no wait at all.
+    assert_eq!(finder.wait_for(0, |s| s.contains(&name)), full);
+}
+
+/// A local sender appears in the watch, and its removal is reported.
+#[test]
+fn the_watch_reports_a_sender_coming_and_going() {
+    let lists: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
+    let seen = lists.clone();
+    let _watch = watch_sources(move |l| seen.lock().unwrap().push(l)).expect("watch");
+    let name = format!("finder-test-{}", std::process::id());
+    let has = |lists: &[Vec<String>]| {
+        lists
+            .last()
+            .is_some_and(|l| l.iter().any(|s| s.contains(&name)))
+    };
+    let sender = Sender::new(&name).expect("sender");
+    assert!(
+        until(Duration::from_secs(10), || has(&lists.lock().unwrap())),
+        "the sender never appeared: {:?}",
+        lists.lock().unwrap().last()
+    );
+    drop(sender);
+    assert!(
+        until(Duration::from_secs(15), || !has(&lists.lock().unwrap())),
+        "the sender's removal was never reported"
+    );
+    // Every report is a change.
+    let all = lists.lock().unwrap();
+    assert!(all.windows(2).all(|w| w[0] != w[1]), "{all:?}");
+}
+
+fn connect_to(sender_name: &str) -> Option<Receiver> {
+    let full = Finder::new()
+        .ok()?
+        .wait_for(15_000, |s| s.ends_with(&format!("({sender_name})")))?;
+    Receiver::connect(&full, Bandwidth::Highest).ok()
+}
+
+fn uyvy_grey(width: u32, height: u32) -> Vec<u8> {
+    [0x80u8, 0x80].repeat((width * height) as usize)
+}
+
+/// The caller's timecode reaches the receiver unchanged, padded rows
+/// included, instead of a clock the SDK picks.
+#[test]
+fn a_caller_timecode_reaches_the_receiver() {
+    let name = format!("meros-ndi tc {}", std::process::id());
+    let mut sender = Sender::new(&name).unwrap();
+    let mut recv = connect_to(&name).expect("sender not discovered");
+    let (w, h) = (64u32, 36u32);
+    // 16 bytes of padding per row: the receiver must still see the frame.
+    let stride = w * 2 + 16;
+    let mut pixels = vec![0u8; (stride * h) as usize];
+    for row in pixels.chunks_mut(stride as usize) {
+        row[..(w * 2) as usize].copy_from_slice(&uyvy_grey(w, 1));
+    }
+    let tc = Timecode::from_smpte(10, 0, 0, 5, 30, 1);
+    let Timecode::Ticks(want) = tc else {
+        unreachable!()
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        sender.send_video_frame(&VideoFrame {
+            pixels: &pixels,
+            width: w,
+            height: h,
+            stride,
+            format: PixelFormat::Uyvy,
+            fps_n: 30,
+            fps_d: 1,
+            timecode: tc,
+        });
+        if let Capture::Video {
+            width, timecode, ..
+        } = recv.capture(100)
+        {
+            assert_eq!(width, w as i32);
+            assert_eq!(timecode, want);
+            return;
+        }
+    }
+    panic!("no video frame arrived");
+}
+
+/// Float audio arrives with its own timecode, and video with the declared
+/// frame rate and without the padding it was sent with.
+#[test]
+fn audio_timecode_and_the_declared_frame_rate_reach_the_receiver() {
+    let name = format!("meros-ndi av {}", std::process::id());
+    let mut sender = Sender::new(&name).unwrap();
+    let mut recv = connect_to(&name).expect("sender not discovered");
+    let (w, h, stride) = (64u32, 36u32, 144u32);
+    // 0x80 pixels, 0xFF padding.
+    let mut pixels = vec![0xFFu8; (stride * h) as usize];
+    for row in pixels.chunks_mut(stride as usize) {
+        row[..(w * 2) as usize].fill(0x80);
+    }
+    let tone = [0.25f32, -0.5, 0.0, 0.125].repeat(480);
+    let timecode = Timecode::Ticks(36_000_000_123);
+    let (mut video, mut audio) = (false, false);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !(video && audio) && Instant::now() < deadline {
+        sender.send_video_frame(&VideoFrame {
+            pixels: &pixels,
+            width: w,
+            height: h,
+            stride,
+            format: PixelFormat::Uyvy,
+            fps_n: 24_000,
+            fps_d: 1001,
+            timecode,
+        });
+        sender.send_float_audio_frame(&FloatAudioFrame {
+            pcm: &tone,
+            channels: 4,
+            sample_rate: 44_100,
+            timecode,
+        });
+        for _ in 0..3 {
+            match recv.capture(50) {
+                Capture::Video { data, stride, frame_rate, .. } => {
+                    assert_eq!(frame_rate, (24_000, 1001));
+                    assert_eq!((stride, data.len()), (128, 128 * 36));
+                    // (NDI is lossy: grey, not the padding's white.)
+                    assert!(data.iter().all(|b| b.abs_diff(0x80) < 8));
+                    video = true;
+                }
+                Capture::Audio { pcm, sample_rate, channels, timecode, .. }
+                    if !pcm.is_empty() =>
+                {
+                    assert_eq!((sample_rate, channels), (44_100, 4));
+                    assert_eq!(timecode, 36_000_000_123);
+                    for (got, want) in pcm.iter().zip([8192, -16384, 0, 4096]) {
+                        assert!(got.abs_diff(want) <= 1, "{:?}", &pcm[..4]);
+                    }
+                    audio = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(video && audio, "video {video}, audio {audio}");
+}
+
+/// Tally a receiver sets reaches the sender, for program and preview.
+#[test]
+fn receiver_tally_reaches_the_sender() {
+    let name = format!("meros-ndi tally {}", std::process::id());
+    let mut sender = Sender::new(&name).unwrap();
+    let mut recv = connect_to(&name).expect("sender not discovered");
+    // Frames make the connection real before tally travels over it.
+    let pixels = uyvy_grey(32, 18);
+    let wait_for = |sender: &mut Sender, recv: &mut Receiver, want: Tally| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            sender.send_video(&pixels, 32, 18, false, 30, 1, 0);
+            let _ = recv.capture(10);
+            recv.set_tally(want);
+            if sender.poll_tally(50).tally == want {
+                return;
+            }
+        }
+        panic!("sender never saw {want:?}");
+    };
+    let on_air = Tally {
+        program: true,
+        preview: false,
+    };
+    wait_for(&mut sender, &mut recv, on_air);
+    let previewed = Tally {
+        program: false,
+        preview: true,
+    };
+    wait_for(&mut sender, &mut recv, previewed);
+    wait_for(&mut sender, &mut recv, Tally::default());
+}

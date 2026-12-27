@@ -89,15 +89,16 @@ executable.
 
 ## Tests
 
-`cargo test`. On Windows that builds without the SDK and its tests skip
-(`.cargo/config.toml`): an NDI sender listens on every interface, whatever its
-configuration says, so Windows' firewall asks about each test program.
-`NDI_LIVE_SOURCE=<name>` adds a check against a real sender on the LAN.
+`cargo test`. The tests in `tests/loopback.rs` send, find and receive through
+the real SDK on this machine: `.cargo/config.toml` points the SDK at a
+configuration that keeps discovery on 127.0.0.1, without multicast. On Linux
+that needs the Avahi daemon.
 
-The tests that find a local sender through NDI discovery need multicast on
-the machine, so they are ignored by default; `cargo test -- --ignored` runs
-them. CI installs the SDK on Linux, macOS and for the Android and iOS builds,
-and tests without it on Windows (see `.github/workflows/ci.yml`). Another
+An NDI sender listens on every interface, whatever its configuration says, so
+Windows' firewall asks about each test program. On Windows `cargo test`
+therefore builds without the SDK and without those tests; CI's Windows machine
+builds with it and runs them. CI installs the SDK on Linux, macOS and Windows
+and for the Android and iOS builds (see `.github/workflows/ci.yml`). Another
 repository's CI can install it the same way:
 
 ```yaml

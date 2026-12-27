@@ -3,12 +3,10 @@ name: CI
 # The NDI SDK is proprietary. The SDK jobs install it with the
 # .github/actions/ndi-sdk action, which downloads it from NDI's public site
 # (accepting the NDI SDK license) and caches the download between runs:
-# Linux and macOS test against it, and Android and iOS devices build against
-# it (the iOS simulator has no NDI slice and builds without). Windows tests
-# without the SDK, the way a machine without it builds: build.rs warns,
-# AVAILABLE is false and the SDK tests skip. The tests that find a sender
-# through NDI discovery need multicast and are #[ignore]d; run them with
-# --ignored on a machine with the SDK.
+# Linux, macOS and Windows test against it, and Android and iOS devices build
+# against it (the iOS simulator has no NDI slice and builds without). Windows
+# also tests without the SDK, the way a machine without it builds: build.rs
+# warns, AVAILABLE is false and tests/loopback.rs isn't built.
 on:
   push:
     branches: [main]
@@ -31,6 +29,8 @@ jobs:
           - os: macos-latest
             sdk: apple
           - os: windows-latest
+            sdk: windows
+          - os: windows-latest
             sdk: ""
     runs-on: ${{ matrix.os }}
     steps:
@@ -41,6 +41,18 @@ jobs:
           platform: ${{ matrix.sdk }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      # .cargo/config.toml builds without the SDK on Windows.
+      - if: matrix.sdk == 'windows'
+        shell: bash
+        run: |
+          echo "NDI_WITHOUT_SDK=none" >> "$GITHUB_ENV"
+          echo "$NDI_SDK_DIR\\Bin\\x64" >> "$GITHUB_PATH"
+      # NDI finds sources through Avahi on Linux.
+      - if: matrix.sdk == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y avahi-daemon libavahi-client3
+          sudo systemctl start avahi-daemon
       - run: cargo test
 
   android:
