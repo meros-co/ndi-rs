@@ -7,7 +7,7 @@
 //!   discovery running and can wait for one ([`Finder::wait_for`]), and [`watch_sources`] reports the list whenever a
 //!   source appears or goes away.
 //! - [`Receiver`] receives one source. The SDK decodes NDI HX internally, so
-//!   video arrives raw (UYVY) and audio as interleaved 16-bit PCM.
+//!   video arrives raw (UYVY) and audio as interleaved float samples.
 //! - [`Sender`] publishes a source from UYVY/UYVA video and 16-bit or float audio,
 //!   each frame carrying the caller's [`Timecode`], and reports the
 //!   program/preview [`Tally`] its receivers set.

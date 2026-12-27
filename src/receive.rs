@@ -36,10 +36,10 @@ pub enum Capture {
         /// The frame rate the sender declares, as numerator and denominator.
         frame_rate: (i32, i32),
     },
-    /// Interleaved 16-bit PCM at the sender's rate and channel count. May be
-    /// empty.
+    /// Interleaved float samples at the sender's rate and channel count, as
+    /// sent: full scale is 1.0, and louder sound isn't clamped. May be empty.
     Audio {
-        pcm: Vec<i16>,
+        pcm: Vec<f32>,
         sample_rate: i32,
         channels: i32,
         /// Sender timestamp in microseconds.
@@ -147,18 +147,17 @@ impl Receiver {
             );
             if frame_type == ffi::NDIlib_frame_type_audio {
                 // NDI delivers planar float; the SDK util converts to
-                // interleaved 16-bit PCM. Then free the source frame.
+                // interleaved float. Then free the source frame.
                 let n = (audio.no_samples.max(0) * audio.no_channels.max(0)) as usize;
-                let mut pcm = vec![0i16; n];
-                let mut dst = ffi::NDIlib_audio_frame_interleaved_16s_t {
+                let mut pcm = vec![0f32; n];
+                let mut dst = ffi::NDIlib_audio_frame_interleaved_32f_t {
                     sample_rate: audio.sample_rate,
                     no_channels: audio.no_channels,
                     no_samples: audio.no_samples,
                     timecode: audio.timecode,
-                    reference_level: 0,
                     p_data: pcm.as_mut_ptr(),
                 };
-                ffi::NDIlib_util_audio_to_interleaved_16s_v3(&audio, &mut dst);
+                ffi::NDIlib_util_audio_to_interleaved_32f_v3(&audio, &mut dst);
                 let (sample_rate, channels) = (audio.sample_rate, audio.no_channels);
                 let (pts_us, timecode) = (micros(audio.timestamp), audio.timecode);
                 ffi::NDIlib_recv_free_audio_v3(self.recv, &audio);

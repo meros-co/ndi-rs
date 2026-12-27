@@ -12,6 +12,15 @@ use std::time::{Duration, Instant};
 
 use meros_ndi::*;
 
+/// Within one 16-bit step at a full scale of `peak`: NDI carries sound that
+/// finely, scaled to its loudest sample.
+fn assert_near(got: &[f32], want: &[f32], peak: f32) {
+    assert_eq!(got.len(), want.len());
+    for (g, w) in got.iter().zip(want) {
+        assert!((g - w).abs() <= peak / 32768.0, "{got:?}, not {want:?}");
+    }
+}
+
 /// A sender comes up and starts with no receivers.
 #[test]
 fn a_sender_starts_with_no_receivers() {
@@ -175,9 +184,7 @@ fn audio_timecode_and_the_declared_frame_rate_reach_the_receiver() {
                 {
                     assert_eq!((sample_rate, channels), (44_100, 4));
                     assert_eq!(timecode, 36_000_000_123);
-                    for (got, want) in pcm.iter().zip([8192, -16384, 0, 4096]) {
-                        assert!(got.abs_diff(want) <= 1, "{:?}", &pcm[..4]);
-                    }
+                    assert_near(&pcm[..4], &[0.25, -0.5, 0.0, 0.125], 1.0);
                     audio = true;
                 }
                 _ => {}
@@ -218,4 +225,29 @@ fn receiver_tally_reaches_the_sender() {
     };
     wait_for(&mut sender, &mut recv, previewed);
     wait_for(&mut sender, &mut recv, Tally::default());
+}
+
+/// Sound above full scale arrives as it was sent: 2.0 is 6 dB over.
+#[test]
+fn sound_above_full_scale_is_not_clamped() {
+    let name = format!("meros-ndi over {}", std::process::id());
+    let mut sender = Sender::new(&name).unwrap();
+    let mut recv = connect_to(&name).expect("sender not discovered");
+    let tone = [2.0f32, -1.5].repeat(480);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        sender.send_float_audio_frame(&FloatAudioFrame {
+            pcm: &tone,
+            channels: 2,
+            sample_rate: 48_000,
+            timecode: Timecode::Synthesize,
+        });
+        if let Capture::Audio { pcm, .. } = recv.capture(50)
+            && !pcm.is_empty()
+        {
+            assert_near(&pcm[..4], &[2.0, -1.5, 2.0, -1.5], 2.0);
+            return;
+        }
+    }
+    panic!("no sound arrived");
 }
