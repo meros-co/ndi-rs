@@ -16,16 +16,23 @@
 //!  - `NDI_SDK_DIR` (Windows), `NDI_SDK_ANDROID_DIR`, `NDI_SDK_APPLE_DIR`,
 //!    `NDI_SDK_LINUX_DIR`: SDK locations, defaulting to the installers' paths
 //!    (/opt/NDI SDK for Linux).
+//!  - `NDI_WITHOUT_SDK`: target systems (`windows`, `linux`; several with
+//!    commas) to build without NDI even where the SDK is installed
 //!  - `NDI_REQUIRE_SDK=1`: fail the build instead of building without NDI
 //!    when the Windows or Linux SDK is missing (for release builds).
 
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(has_ndi)");
     println!("cargo:rerun-if-env-changed=NDI_REQUIRE_SDK");
+    println!("cargo:rerun-if-env-changed=NDI_WITHOUT_SDK");
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let target_abi = std::env::var("CARGO_CFG_TARGET_ABI").unwrap_or_default();
     let mut link_args: Vec<String> = Vec::new();
-    let linked = if target_os == "android" {
+    let without = std::env::var("NDI_WITHOUT_SDK").unwrap_or_default();
+    let without = matches!(target_os.as_str(), "windows" | "linux") && without.split(',').any(|os| os.trim() == target_os);
+    let linked = if without {
+        false
+    } else if target_os == "android" {
         link_ndi_android();
         true
     } else if let Some(platform) = AppleStatic::for_target(&target_os, &target_abi) {

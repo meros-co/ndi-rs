@@ -1,0 +1,7 @@
+# On Windows this repository builds without the NDI SDK, as CI does, so that its
+# NDI tests skip. An NDI sender listens on every interface, whatever the SDK's
+# configuration says, and Windows' firewall asks about each test program that
+# does. NDI is tested on Linux. NDI_WITHOUT_SDK= (empty) in the environment
+# builds with it. A crate that depends on this one doesn't read this file.
+[env]
+NDI_WITHOUT_SDK = "windows"

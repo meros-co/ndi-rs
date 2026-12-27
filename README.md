@@ -89,8 +89,9 @@ executable.
 
 ## Tests
 
-`cargo test`. On Windows the NDI DLL must be on `PATH` for the SDK test, e.g.
-`PATH="/c/Program Files/NDI/NDI 6 SDK/Bin/x64:$PATH" cargo test`.
+`cargo test`. On Windows that builds without the SDK and its tests skip
+(`.cargo/config.toml`): an NDI sender listens on every interface, whatever its
+configuration says, so Windows' firewall asks about each test program.
 `NDI_LIVE_SOURCE=<name>` adds a check against a real sender on the LAN.
 
 The tests that find a local sender through NDI discovery need multicast on
