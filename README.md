@@ -95,11 +95,17 @@ configuration that keeps discovery on 127.0.0.1, without multicast. On Linux
 that needs the Avahi daemon.
 
 An NDI sender listens on every interface, whatever its configuration says, so
-Windows' firewall asks about each test program. On Windows `cargo test`
-therefore builds without the SDK and without those tests; CI's Windows machine
-builds with it and runs them. CI installs the SDK on Linux, macOS and Windows
-and for the Android and iOS builds (see `.github/workflows/ci.yml`). Another
-repository's CI can install it the same way:
+Windows' firewall asks about each new program file that has one, and cargo
+gives every build of a test program a new name. On Windows those tests
+therefore fail, before they open a port, unless `NETWORK_TESTS=1` is set. Set
+it only where nobody is asked, as on CI, or together with a cargo runner
+(`CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER`) that copies each test program
+to one fixed path and runs it from there, so that the firewall asks once. The
+folder of the SDK's DLL (`Bin\x64`) has to be on `PATH`.
+
+CI installs the SDK on Linux, macOS and Windows and for the Android and iOS
+builds (see `.github/workflows/ci.yml`). Another repository's CI can install it
+the same way:
 
 ```yaml
 - uses: meros-co/ndi-rs/.github/actions/ndi-sdk@main

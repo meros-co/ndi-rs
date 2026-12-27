@@ -41,11 +41,11 @@ jobs:
           platform: ${{ matrix.sdk }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      # .cargo/config.toml builds without the SDK on Windows.
+      # Nobody is asked about a program that listens here (README, "Tests").
       - if: matrix.sdk == 'windows'
         shell: bash
         run: |
-          echo "NDI_WITHOUT_SDK=none" >> "$GITHUB_ENV"
+          echo "NETWORK_TESTS=1" >> "$GITHUB_ENV"
           echo "$NDI_SDK_DIR\\Bin\\x64" >> "$GITHUB_PATH"
       # NDI finds sources through Avahi on Linux.
       - if: matrix.sdk == 'linux'

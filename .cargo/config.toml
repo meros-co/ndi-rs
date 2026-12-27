@@ -1,9 +1,4 @@
-# On Windows this repository builds without the NDI SDK, so its tests with the
-# SDK aren't built there. An NDI sender listens on every interface, whatever
-# the SDK's configuration says, and Windows' firewall asks about each test
-# program that does. CI's own Windows machine sets NDI_WITHOUT_SDK=none and
-# runs them. NDI_CONFIG_DIR keeps the tests' discovery on 127.0.0.1. A crate
-# that depends on this one doesn't read this file.
+# NDI_CONFIG_DIR keeps the tests' discovery on 127.0.0.1. A crate that depends
+# on this one doesn't read this file.
 [env]
-NDI_WITHOUT_SDK = "windows"
 NDI_CONFIG_DIR = { value = "tests/ndi", relative = true }

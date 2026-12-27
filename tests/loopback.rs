@@ -12,6 +12,19 @@ use std::time::{Duration, Instant};
 
 use meros_ndi::*;
 
+/// Fails a test on Windows before it opens a port, unless `NETWORK_TESTS=1`
+/// says that its program may. An NDI sender listens on every interface, so
+/// Windows' firewall asks about each new program file, and cargo names every
+/// build anew.
+fn allowed() {
+    assert!(
+        !cfg!(windows) || std::env::var("NETWORK_TESTS").is_ok_and(|v| v == "1"),
+        "not run: this test listens on the network, and Windows' firewall would ask about this file. Run the \
+         tests through a cargo runner that copies each program to one fixed path and sets NETWORK_TESTS=1 \
+         (see \"Tests\" in README.md)"
+    );
+}
+
 /// Within one 16-bit step at a full scale of `peak`: NDI carries sound that
 /// finely, scaled to its loudest sample.
 fn assert_near(got: &[f32], want: &[f32], peak: f32) {
@@ -24,6 +37,7 @@ fn assert_near(got: &[f32], want: &[f32], peak: f32) {
 /// A sender comes up and starts with no receivers.
 #[test]
 fn a_sender_starts_with_no_receivers() {
+    allowed();
     let sender = Sender::new("meros-ndi unit test").unwrap();
     assert_eq!(sender.connections(), 0);
 }
@@ -43,6 +57,7 @@ fn until(deadline: Duration, ok: impl Fn() -> bool) -> bool {
 /// gives up on time for one that never comes.
 #[test]
 fn a_named_source_is_waited_for() {
+    allowed();
     let finder = Finder::new().expect("finder");
     let start = Instant::now();
     assert_eq!(finder.wait_for(300, |s| s.contains("no such source")), None);
@@ -58,6 +73,7 @@ fn a_named_source_is_waited_for() {
 /// A local sender appears in the watch, and its removal is reported.
 #[test]
 fn the_watch_reports_a_sender_coming_and_going() {
+    allowed();
     let lists: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
     let seen = lists.clone();
     let _watch = watch_sources(move |l| seen.lock().unwrap().push(l)).expect("watch");
@@ -98,6 +114,7 @@ fn uyvy_grey(width: u32, height: u32) -> Vec<u8> {
 /// included, instead of a clock the SDK picks.
 #[test]
 fn a_caller_timecode_reaches_the_receiver() {
+    allowed();
     let name = format!("meros-ndi tc {}", std::process::id());
     let mut sender = Sender::new(&name).unwrap();
     let mut recv = connect_to(&name).expect("sender not discovered");
@@ -140,6 +157,7 @@ fn a_caller_timecode_reaches_the_receiver() {
 /// frame rate and without the padding it was sent with.
 #[test]
 fn audio_timecode_and_the_declared_frame_rate_reach_the_receiver() {
+    allowed();
     let name = format!("meros-ndi av {}", std::process::id());
     let mut sender = Sender::new(&name).unwrap();
     let mut recv = connect_to(&name).expect("sender not discovered");
@@ -197,6 +215,7 @@ fn audio_timecode_and_the_declared_frame_rate_reach_the_receiver() {
 /// Tally a receiver sets reaches the sender, for program and preview.
 #[test]
 fn receiver_tally_reaches_the_sender() {
+    allowed();
     let name = format!("meros-ndi tally {}", std::process::id());
     let mut sender = Sender::new(&name).unwrap();
     let mut recv = connect_to(&name).expect("sender not discovered");
@@ -230,6 +249,7 @@ fn receiver_tally_reaches_the_sender() {
 /// Sound above full scale arrives as it was sent: 2.0 is 6 dB over.
 #[test]
 fn sound_above_full_scale_is_not_clamped() {
+    allowed();
     let name = format!("meros-ndi over {}", std::process::id());
     let mut sender = Sender::new(&name).unwrap();
     let mut recv = connect_to(&name).expect("sender not discovered");
