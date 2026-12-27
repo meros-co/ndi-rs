@@ -53,6 +53,17 @@ pub enum Capture {
     Error,
 }
 
+/// A [`Receiver`]'s frame counts since it connected, from the SDK.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Performance {
+    pub video_received: u64,
+    /// Frames that came but were lost before [`Receiver::capture`] took
+    /// them, because it wasn't called often enough.
+    pub video_dropped: u64,
+    pub audio_received: u64,
+    pub audio_dropped: u64,
+}
+
 /// Packs `height` rows of `stride` bytes down to `row` bytes each. Rows
 /// without padding are returned as they are.
 pub fn packed(data: Vec<u8>, row: usize, stride: usize, height: usize) -> Vec<u8> {
@@ -206,6 +217,26 @@ impl Receiver {
             let _ = tally;
             false
         }
+    }
+
+    /// How many frames came and how many of them were dropped. All zero
+    /// without the SDK.
+    pub fn performance(&self) -> Performance {
+        #[cfg(has_ndi)]
+        unsafe {
+            let mut total: ffi::NDIlib_recv_performance_t = Default::default();
+            let mut dropped: ffi::NDIlib_recv_performance_t = Default::default();
+            ffi::NDIlib_recv_get_performance(self.recv, &mut total, &mut dropped);
+            let count = |frames: i64| frames.max(0) as u64;
+            Performance {
+                video_received: count(total.video_frames),
+                video_dropped: count(dropped.video_frames),
+                audio_received: count(total.audio_frames),
+                audio_dropped: count(dropped.audio_frames),
+            }
+        }
+        #[cfg(not(has_ndi))]
+        Performance::default()
     }
 }
 

@@ -37,6 +37,9 @@ let tally = tx.poll_tally(0).tally; // program/preview set by receivers
 
 `Receiver::set_tally` sets it from the receiving side, as a switcher does.
 
+`Receiver::performance` counts the frames that came, and those lost because
+`Receiver::capture` wasn't called often enough.
+
 When the SDK is not linked for the target, `AVAILABLE` is `false` and calls
 report NDI as unavailable rather than failing to build.
 
