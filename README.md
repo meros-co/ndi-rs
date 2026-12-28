@@ -40,6 +40,11 @@ let tally = tx.poll_tally(0).tally; // program/preview set by receivers
 `Receiver::performance` counts the frames that came, and those lost because
 `Receiver::capture` wasn't called often enough.
 
+A receiver that connects to a source that has only just started can wait
+seconds for its first picture: about 2 or 4 s, 4.5 s at most so far. Waits over
+1 s came as often with the SDK's own example sender as with this crate's. With
+a source that had been up for 2 s it took 0.6 s at most.
+
 When the SDK is not linked for the target, `AVAILABLE` is `false` and calls
 report NDI as unavailable rather than failing to build.
 
