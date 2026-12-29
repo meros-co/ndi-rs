@@ -1,7 +1,7 @@
 //! Publishing an NDI source.
 
 #[cfg(has_ndi)]
-use crate::ffi;
+use crate::{ffi, quietly};
 
 #[cfg(all(has_ndi, any(target_os = "ios", target_os = "tvos")))]
 #[used]
@@ -137,6 +137,9 @@ pub struct Sender {
     _name: std::ffi::CString,
     #[cfg(has_ndi)]
     frames_sent: u64,
+    /// Dropped after the SDK's part is gone.
+    #[cfg(all(has_ndi, target_os = "android"))]
+    _discovery: std::sync::Arc<crate::discovery::Discovery>,
 }
 
 unsafe impl Send for Sender {}
@@ -153,6 +156,8 @@ impl Sender {
             if !ffi::NDIlib_initialize() {
                 return Err("NDIlib_initialize failed".into());
             }
+            #[cfg(target_os = "android")]
+            let discovery = crate::discovery::Discovery::keep();
             let c_name = CString::new(name).map_err(|e| e.to_string())?;
             let create = ffi::NDIlib_send_create_t {
                 p_ndi_name: c_name.as_ptr(),
@@ -160,7 +165,7 @@ impl Sender {
                 clock_video: false,
                 clock_audio: false,
             };
-            let instance = ffi::NDIlib_send_create(&create);
+            let instance = quietly(|| ffi::NDIlib_send_create(&create));
             if instance.is_null() {
                 return Err("NDIlib_send_create failed".into());
             }
@@ -168,6 +173,8 @@ impl Sender {
                 instance,
                 _name: c_name,
                 frames_sent: 0,
+                #[cfg(target_os = "android")]
+                _discovery: discovery,
             })
         }
         #[cfg(not(has_ndi))]
@@ -359,7 +366,7 @@ impl Drop for Sender {
     fn drop(&mut self) {
         #[cfg(has_ndi)]
         unsafe {
-            ffi::NDIlib_send_destroy(self.instance)
+            quietly(|| ffi::NDIlib_send_destroy(self.instance))
         };
     }
 }

@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 #[cfg(has_ndi)]
-use crate::ffi;
+use crate::{ffi, quietly};
 
 #[cfg(all(has_ndi, any(target_os = "ios", target_os = "tvos")))]
 #[used]
@@ -18,6 +18,9 @@ static LINKED: &u8 = &crate::apple_link::REQUESTS;
 pub struct Finder {
     #[cfg(has_ndi)]
     finder: ffi::NDIlib_find_instance_t,
+    /// Dropped after the SDK's part is gone.
+    #[cfg(all(has_ndi, target_os = "android"))]
+    _discovery: std::sync::Arc<crate::discovery::Discovery>,
 }
 
 // The SDK's finder may be used from any one thread at a time.
@@ -32,16 +35,22 @@ impl Finder {
             if !ffi::NDIlib_initialize() {
                 return Err("NDIlib_initialize failed".into());
             }
+            #[cfg(target_os = "android")]
+            let discovery = crate::discovery::Discovery::keep();
             let create = ffi::NDIlib_find_create_t {
                 show_local_sources: true,
                 p_groups: std::ptr::null(),
                 p_extra_ips: std::ptr::null(),
             };
-            let finder = ffi::NDIlib_find_create_v2(&create);
+            let finder = quietly(|| ffi::NDIlib_find_create_v2(&create));
             if finder.is_null() {
                 return Err("NDIlib_find_create_v2 failed".into());
             }
-            Ok(Self { finder })
+            Ok(Self {
+                finder,
+                #[cfg(target_os = "android")]
+                _discovery: discovery,
+            })
         }
         #[cfg(not(has_ndi))]
         Err("NDI is not built for this target".into())
@@ -107,7 +116,7 @@ impl Drop for Finder {
     fn drop(&mut self) {
         #[cfg(has_ndi)]
         unsafe {
-            ffi::NDIlib_find_destroy(self.finder);
+            quietly(|| ffi::NDIlib_find_destroy(self.finder));
         }
     }
 }

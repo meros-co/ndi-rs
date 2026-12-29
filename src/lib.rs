@@ -20,9 +20,19 @@ mod apple_link;
 #[cfg(has_ndi)]
 pub mod ffi;
 
+#[cfg(all(has_ndi, target_os = "android"))]
+mod discovery;
 mod find;
 mod receive;
 mod send;
+
+#[cfg(all(has_ndi, target_os = "android"))]
+use discovery::quietly;
+/// Makes or ends something in the SDK (Android's needs care: `discovery`).
+#[cfg(all(has_ndi, not(target_os = "android")))]
+fn quietly<T>(request: impl FnOnce() -> T) -> T {
+    request()
+}
 
 pub use find::{Finder, SourceWatch, watch_sources};
 pub use receive::{Bandwidth, Capture, Performance, Receiver, packed};

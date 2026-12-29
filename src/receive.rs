@@ -2,7 +2,7 @@
 //! normally run it on a dedicated thread.
 
 #[cfg(has_ndi)]
-use crate::ffi;
+use crate::{ffi, quietly};
 
 #[cfg(all(has_ndi, any(target_os = "ios", target_os = "tvos")))]
 #[used]
@@ -88,6 +88,9 @@ fn micros(timestamp: i64) -> i64 {
 pub struct Receiver {
     #[cfg(has_ndi)]
     recv: ffi::NDIlib_recv_instance_t,
+    /// Dropped after the SDK's part is gone.
+    #[cfg(all(has_ndi, target_os = "android"))]
+    _discovery: std::sync::Arc<crate::discovery::Discovery>,
 }
 
 // The SDK's receive instance may be used from any one thread at a time.
@@ -104,6 +107,8 @@ impl Receiver {
             if !ffi::NDIlib_initialize() {
                 return Err("NDIlib_initialize failed".into());
             }
+            #[cfg(target_os = "android")]
+            let discovery = crate::discovery::Discovery::keep();
             let c_name = CString::new(source_name).unwrap_or_default();
             let source = ffi::NDIlib_source_t {
                 p_ndi_name: c_name.as_ptr(),
@@ -119,11 +124,15 @@ impl Receiver {
                 allow_video_fields: false,
                 p_ndi_recv_name: std::ptr::null(),
             };
-            let recv = ffi::NDIlib_recv_create_v3(&create);
+            let recv = quietly(|| ffi::NDIlib_recv_create_v3(&create));
             if recv.is_null() {
                 return Err("NDIlib_recv_create_v3 failed".into());
             }
-            Ok(Self { recv })
+            Ok(Self {
+                recv,
+                #[cfg(target_os = "android")]
+                _discovery: discovery,
+            })
         }
         #[cfg(not(has_ndi))]
         {
@@ -243,7 +252,7 @@ impl Drop for Receiver {
     fn drop(&mut self) {
         #[cfg(has_ndi)]
         unsafe {
-            ffi::NDIlib_recv_destroy(self.recv)
+            quietly(|| ffi::NDIlib_recv_destroy(self.recv))
         };
     }
 }
