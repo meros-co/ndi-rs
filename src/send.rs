@@ -182,18 +182,16 @@ unsafe impl Send for Instance {}
 
 #[cfg(has_ndi)]
 impl Sound {
-    /// `instance` must outlive it.
-    fn start(instance: Instance) -> Result<Self, String> {
+    /// `send` is called on the thread with each block, in order.
+    fn start(mut send: impl FnMut(SoundBlock) + Send + 'static) -> Result<Self, String> {
         let (queue, blocks) = std::sync::mpsc::sync_channel::<SoundBlock>(SOUND_QUEUE);
-        let send = move || {
-            let instance = instance;
-            for block in blocks {
-                instance.send(block);
-            }
-        };
         let thread = std::thread::Builder::new()
             .name("ndi-audio".into())
-            .spawn(send)
+            .spawn(move || {
+                for block in blocks {
+                    send(block);
+                }
+            })
             .map_err(|e| format!("cannot start the NDI audio thread: {e}"))?;
         Ok(Self {
             queue: Some(queue),
@@ -201,6 +199,7 @@ impl Sound {
         })
     }
 
+    /// Hands over a block; never waits.
     fn push(&self, block: SoundBlock) {
         if let Some(queue) = &self.queue
             && queue.try_send(block).is_err()
@@ -262,7 +261,9 @@ impl Sender {
             if instance.is_null() {
                 return Err("NDIlib_send_create failed".into());
             }
-            let sound = match Sound::start(Instance(instance)) {
+            // `Sender` drops it before it destroys the instance.
+            let to = Instance(instance);
+            let sound = match Sound::start(move |block| to.send(block)) {
                 Ok(sound) => sound,
                 Err(e) => {
                     ffi::NDIlib_send_destroy(instance);
@@ -477,5 +478,37 @@ mod tests {
         // Float passes through untouched, finer than 16 bits and past full scale.
         assert_eq!(planar(&[0.1f32, 1.5], |s| s, 1), [0.1, 1.5]);
         assert!(planar(&[1.0f32], |s| s, 2).is_empty());
+    }
+
+    /// While the SDK holds up a call, the caller goes on with its video, and
+    /// every block is sent, in order, also those that wait at the end.
+    #[cfg(has_ndi)]
+    #[test]
+    fn a_held_up_audio_call_holds_up_nothing_else() {
+        use super::{Sound, SoundBlock};
+        use std::time::{Duration, Instant};
+
+        let (tx, sent) = std::sync::mpsc::channel();
+        let sound = Sound::start(move |block: SoundBlock| {
+            if block.timecode == 0 {
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            tx.send(block.timecode).unwrap();
+        })
+        .unwrap();
+        // Half a second of 20 ms blocks at 48 kHz stereo.
+        let start = Instant::now();
+        for timecode in 0..25 {
+            sound.push(SoundBlock {
+                planar: vec![0.5; 2 * 960],
+                channels: 2,
+                sample_rate: 48_000,
+                timecode,
+            });
+        }
+        assert!(start.elapsed() < Duration::from_millis(100));
+        assert!(sent.try_recv().is_err(), "the first call is still held up");
+        drop(sound);
+        assert_eq!(sent.iter().collect::<Vec<_>>(), (0..25).collect::<Vec<_>>());
     }
 }
