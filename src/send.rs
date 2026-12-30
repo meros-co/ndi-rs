@@ -130,7 +130,14 @@ fn planar<S: Copy>(samples: &[S], scale: impl Fn(S) -> f32, channels: u32) -> Ve
 /// One NDI sender. Video goes in as UYVY (or UYVA, UYVY followed by an
 /// alpha plane) because the mobile SDKs silently drop RGBA; audio as
 /// interleaved 16-bit or float PCM.
+///
+/// Audio is handed to a thread of its own: the SDK can hold up a call that
+/// sends audio for half a second while a receiver's connection recovers, and
+/// the video must not wait for that.
 pub struct Sender {
+    /// Dropped, which sends what is left, before the instance is destroyed.
+    #[cfg(has_ndi)]
+    sound: Option<Sound>,
     #[cfg(has_ndi)]
     instance: ffi::NDIlib_send_instance_t,
     #[cfg(has_ndi)]
@@ -143,6 +150,92 @@ pub struct Sender {
 }
 
 unsafe impl Send for Sender {}
+
+/// Audio blocks that may wait for the SDK: some seconds, as they come every
+/// 10 to 40 ms.
+#[cfg(has_ndi)]
+const SOUND_QUEUE: usize = 250;
+
+/// One block of planar float audio.
+#[cfg(has_ndi)]
+struct SoundBlock {
+    planar: Vec<f32>,
+    channels: usize,
+    sample_rate: u32,
+    timecode: i64,
+}
+
+/// The thread that sends the audio.
+#[cfg(has_ndi)]
+struct Sound {
+    queue: Option<std::sync::mpsc::SyncSender<SoundBlock>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+/// The instance, for the audio thread: the SDK takes audio and video from
+/// different threads at the same time.
+#[cfg(has_ndi)]
+struct Instance(ffi::NDIlib_send_instance_t);
+
+#[cfg(has_ndi)]
+unsafe impl Send for Instance {}
+
+#[cfg(has_ndi)]
+impl Sound {
+    /// `instance` must outlive it.
+    fn start(instance: Instance) -> Result<Self, String> {
+        let (queue, blocks) = std::sync::mpsc::sync_channel::<SoundBlock>(SOUND_QUEUE);
+        let send = move || {
+            let instance = instance;
+            for block in blocks {
+                instance.send(block);
+            }
+        };
+        let thread = std::thread::Builder::new()
+            .name("ndi-audio".into())
+            .spawn(send)
+            .map_err(|e| format!("cannot start the NDI audio thread: {e}"))?;
+        Ok(Self {
+            queue: Some(queue),
+            thread: Some(thread),
+        })
+    }
+
+    fn push(&self, block: SoundBlock) {
+        if let Some(queue) = &self.queue
+            && queue.try_send(block).is_err()
+        {
+            log::warn!("NDI sink: the SDK takes no audio; a block was dropped");
+        }
+    }
+}
+
+#[cfg(has_ndi)]
+impl Drop for Sound {
+    fn drop(&mut self) {
+        self.queue = None; // the thread sends what is left and ends
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+#[cfg(has_ndi)]
+impl Instance {
+    fn send(&self, mut block: SoundBlock) {
+        let no_samples = block.planar.len() / block.channels;
+        let mut audio: ffi::NDIlib_audio_frame_v2_t = Default::default();
+        audio.sample_rate = block.sample_rate as i32;
+        audio.no_channels = block.channels as i32;
+        audio.no_samples = no_samples as i32;
+        audio.p_data = block.planar.as_mut_ptr();
+        audio.channel_stride_in_bytes = (no_samples * 4) as i32;
+        // The caller's clock (100 ns units), shared with the video frames
+        // so the receiver aligns A/V instead of using arrival time.
+        audio.timecode = block.timecode;
+        unsafe { ffi::NDIlib_send_send_audio_v2(self.0, &audio) };
+    }
+}
 
 impl Sender {
     /// Creates a sender advertised as `name`. The SDK does not clock sends:
@@ -169,7 +262,15 @@ impl Sender {
             if instance.is_null() {
                 return Err("NDIlib_send_create failed".into());
             }
+            let sound = match Sound::start(Instance(instance)) {
+                Ok(sound) => sound,
+                Err(e) => {
+                    ffi::NDIlib_send_destroy(instance);
+                    return Err(e);
+                }
+            };
             Ok(Self {
+                sound: Some(sound),
                 instance,
                 _name: c_name,
                 frames_sent: 0,
@@ -308,20 +409,13 @@ impl Sender {
         #[cfg(not(has_ndi))]
         let _ = (sample_rate, timecode);
         #[cfg(has_ndi)]
-        unsafe {
-            let mut planar = planar;
-            let channels = channels.max(1) as usize;
-            let no_samples = planar.len() / channels;
-            let mut audio: ffi::NDIlib_audio_frame_v2_t = Default::default();
-            audio.sample_rate = sample_rate as i32;
-            audio.no_channels = channels as i32;
-            audio.no_samples = no_samples as i32;
-            audio.p_data = planar.as_mut_ptr();
-            audio.channel_stride_in_bytes = (no_samples * 4) as i32;
-            // The caller's clock (100 ns units), shared with the video frames
-            // so the receiver aligns A/V instead of using arrival time.
-            audio.timecode = timecode.ticks();
-            ffi::NDIlib_send_send_audio_v2(self.instance, &audio);
+        if let Some(sound) = &self.sound {
+            sound.push(SoundBlock {
+                planar,
+                channels: channels.max(1) as usize,
+                sample_rate,
+                timecode: timecode.ticks(),
+            });
         }
     }
 
@@ -365,9 +459,10 @@ impl Sender {
 impl Drop for Sender {
     fn drop(&mut self) {
         #[cfg(has_ndi)]
-        unsafe {
-            quietly(|| ffi::NDIlib_send_destroy(self.instance))
-        };
+        {
+            self.sound = None;
+            unsafe { quietly(|| ffi::NDIlib_send_destroy(self.instance)) };
+        }
     }
 }
 
