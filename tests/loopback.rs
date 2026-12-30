@@ -246,6 +246,26 @@ fn receiver_tally_reaches_the_sender() {
     wait_for(&mut sender, &mut recv, Tally::default());
 }
 
+/// A receiver has no connection to a source that isn't there, has one to a
+/// source that has sent nothing yet, and loses it when the source goes.
+#[test]
+fn a_receiver_says_whether_it_has_found_its_source() {
+    allowed();
+    let connected = |recv: &Mutex<Receiver>| {
+        let mut recv = recv.lock().unwrap();
+        while !matches!(recv.capture(0), Capture::Nothing | Capture::Error) {}
+        recv.connections() > 0
+    };
+    let nowhere = Mutex::new(Receiver::connect("NOWHERE (Nothing)", Bandwidth::Highest).unwrap());
+    let name = format!("meros-ndi found {}", std::process::id());
+    let sender = Sender::new(&name).unwrap();
+    let recv = Mutex::new(connect_to(&name).expect("sender not discovered"));
+    assert!(until(Duration::from_secs(10), || connected(&recv)), "never found");
+    assert!(!connected(&nowhere), "found a source that isn't there");
+    drop(sender);
+    assert!(until(Duration::from_secs(10), || !connected(&recv)), "still connected to a source that is gone");
+}
+
 /// Sound above full scale arrives as it was sent: 2.0 is 6 dB over.
 #[test]
 fn sound_above_full_scale_is_not_clamped() {

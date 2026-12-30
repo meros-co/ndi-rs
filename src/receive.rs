@@ -227,6 +227,19 @@ impl Receiver {
         }
     }
 
+    /// How many connections to the source are open: 0 until the SDK has found
+    /// it, and again when it is gone, though a source that sends nothing keeps
+    /// them. The SDK goes on looking for it either way. Always 0 without the
+    /// SDK.
+    pub fn connections(&self) -> i32 {
+        #[cfg(has_ndi)]
+        unsafe {
+            ffi::NDIlib_recv_get_no_connections(self.recv)
+        }
+        #[cfg(not(has_ndi))]
+        0
+    }
+
     /// How many frames came and how many of them were dropped. All zero
     /// without the SDK.
     pub fn performance(&self) -> Performance {
