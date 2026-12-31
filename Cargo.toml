@@ -22,7 +22,7 @@ libc = "0.2"
 [dev-dependencies]
 tempfile = "3"
 # The detailed, moving, numbered pictures of tests/real_streams.rs.
-test-picture = { git = "https://github.com/meros-co/omt-rs.git", rev = "d347bd51839997eba36e6c9d903328d379a0bc98" }
+test-picture = { git = "https://github.com/meros-co/omt-rs.git", rev = "e6d13f84f6efc6da378ba9337d2e3329f486adda" }
 
 [build-dependencies]
 bindgen = "0.72"
