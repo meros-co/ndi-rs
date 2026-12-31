@@ -118,7 +118,7 @@ fn a_caller_timecode_reaches_the_receiver() {
     let name = format!("meros-ndi tc {}", std::process::id());
     let mut sender = Sender::new(&name).unwrap();
     let mut recv = connect_to(&name).expect("sender not discovered");
-    let (w, h) = (64u32, 36u32);
+    let (w, h) = (1920u32, 1080u32);
     // 16 bytes of padding per row: the receiver must still see the frame.
     let stride = w * 2 + 16;
     let mut pixels = vec![0u8; (stride * h) as usize];
@@ -161,7 +161,7 @@ fn audio_timecode_and_the_declared_frame_rate_reach_the_receiver() {
     let name = format!("meros-ndi av {}", std::process::id());
     let mut sender = Sender::new(&name).unwrap();
     let mut recv = connect_to(&name).expect("sender not discovered");
-    let (w, h, stride) = (64u32, 36u32, 144u32);
+    let (w, h, stride) = (1920u32, 1080u32, 3856u32);
     // 0x80 pixels, 0xFF padding.
     let mut pixels = vec![0xFFu8; (stride * h) as usize];
     for row in pixels.chunks_mut(stride as usize) {
@@ -192,7 +192,7 @@ fn audio_timecode_and_the_declared_frame_rate_reach_the_receiver() {
             match recv.capture(50) {
                 Capture::Video { data, stride, frame_rate, .. } => {
                     assert_eq!(frame_rate, (24_000, 1001));
-                    assert_eq!((stride, data.len()), (128, 128 * 36));
+                    assert_eq!((stride, data.len()), (3840, 3840 * 1080));
                     // (NDI is lossy: grey, not the padding's white.)
                     assert!(data.iter().all(|b| b.abs_diff(0x80) < 8));
                     video = true;
