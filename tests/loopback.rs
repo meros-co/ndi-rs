@@ -246,6 +246,38 @@ fn receiver_tally_reaches_the_sender() {
     wait_for(&mut sender, &mut recv, Tally::default());
 }
 
+/// A source that starts again has another address. A receiver of it has the
+/// picture again at once, a new one as well as one that was connected before;
+/// NDI alone takes 4 s.
+#[test]
+fn a_source_that_starts_again_is_found_at_once() {
+    allowed();
+    let (w, h) = (1920, 1080);
+    let picture = uyvy_grey(w, h);
+    let name = format!("again-{}", std::process::id());
+    let mut full: Option<String> = None;
+    let mut kept: Option<Receiver> = None;
+    for round in 0..4 {
+        let mut sender = Sender::new(&name).unwrap();
+        let full = full.get_or_insert_with(|| {
+            let is_it = |s: &str| s.ends_with(&format!("({name})"));
+            Finder::new().unwrap().wait_for(15_000, is_it).expect("sender not discovered")
+        });
+        let started = Instant::now();
+        let mut fresh = Receiver::connect(full, Bandwidth::Highest).unwrap();
+        let mut waiting: Vec<&mut Receiver> = kept.iter_mut().chain([&mut fresh]).collect();
+        while !waiting.is_empty() {
+            assert!(started.elapsed() < Duration::from_secs(2), "round {round}: no picture for {}", waiting.len());
+            sender.send_video(&picture, w, h, false, 30, 1, 0);
+            waiting.retain_mut(|r| !matches!(r.capture(5), Capture::Video { .. }));
+        }
+        eprintln!("round {round}: {:?}", started.elapsed());
+        drop(sender);
+        kept = Some(fresh);
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
 /// A receiver has no connection to a source that isn't there, has one to a
 /// source that has sent nothing yet, and loses it when the source goes.
 #[test]

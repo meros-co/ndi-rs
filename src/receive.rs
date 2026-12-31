@@ -88,6 +88,14 @@ fn micros(timestamp: i64) -> i64 {
 pub struct Receiver {
     #[cfg(has_ndi)]
     recv: ffi::NDIlib_recv_instance_t,
+    #[cfg(has_ndi)]
+    name: std::ffi::CString,
+    /// Runs while there is no connection.
+    #[cfg(has_ndi)]
+    finder: Option<crate::Finder>,
+    /// The address NDI was told last.
+    #[cfg(has_ndi)]
+    address: Option<std::ffi::CString>,
     /// Dropped after the SDK's part is gone.
     #[cfg(all(has_ndi, target_os = "android"))]
     _discovery: std::sync::Arc<crate::discovery::Discovery>,
@@ -130,6 +138,9 @@ impl Receiver {
             }
             Ok(Self {
                 recv,
+                name: c_name,
+                finder: None,
+                address: None,
                 #[cfg(target_os = "android")]
                 _discovery: discovery,
             })
@@ -141,8 +152,33 @@ impl Receiver {
         }
     }
 
+    /// While there is no connection, tells NDI the source's current address.
+    /// By the name alone it first tries the address it knew, and when the
+    /// source has started again since, the right one only 4 s later.
+    #[cfg(has_ndi)]
+    fn look_up(&mut self) {
+        if self.connections() > 0 {
+            self.finder = None;
+            return;
+        }
+        if self.finder.is_none() {
+            self.finder = crate::Finder::new().ok();
+            self.address = None;
+        }
+        let found = self.finder.as_ref().and_then(|f| f.address(&self.name));
+        if found.is_none() || found == self.address {
+            return;
+        }
+        self.address = found;
+        let mut source = ffi::NDIlib_source_t { p_ndi_name: self.name.as_ptr(), __bindgen_anon_1: Default::default() };
+        source.__bindgen_anon_1.p_url_address = self.address.as_ref().map_or(std::ptr::null(), |a| a.as_ptr());
+        unsafe { ffi::NDIlib_recv_connect(self.recv, &source) };
+    }
+
     /// Waits up to `timeout_ms` for the next video or audio frame.
     pub fn capture(&mut self, timeout_ms: u32) -> Capture {
+        #[cfg(has_ndi)]
+        self.look_up();
         #[cfg(has_ndi)]
         unsafe {
             let mut video: ffi::NDIlib_video_frame_v2_t = Default::default();

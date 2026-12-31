@@ -81,6 +81,22 @@ impl Finder {
         Vec::new()
     }
 
+    /// The current address of the source `name`.
+    #[cfg(has_ndi)]
+    pub(crate) fn address(&self, name: &std::ffi::CStr) -> Option<std::ffi::CString> {
+        unsafe {
+            let mut count: u32 = 0;
+            let sources = ffi::NDIlib_find_get_current_sources(self.finder, &mut count);
+            (0..count as isize).map(|i| &*sources.offset(i)).find_map(|source| {
+                let address = source.__bindgen_anon_1.p_url_address;
+                let is_it = !source.p_ndi_name.is_null()
+                    && !address.is_null()
+                    && std::ffi::CStr::from_ptr(source.p_ndi_name) == name;
+                is_it.then(|| std::ffi::CStr::from_ptr(address).to_owned())
+            })
+        }
+    }
+
     /// Waits up to `timeout_ms` for a source whose name `is_it` accepts, and
     /// returns its full name. One already on the list is returned at once.
     pub fn wait_for(&self, timeout_ms: u32, is_it: impl Fn(&str) -> bool) -> Option<String> {
