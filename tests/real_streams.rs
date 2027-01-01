@@ -29,9 +29,25 @@ fn allowed() {
     );
 }
 
-/// The sound of 20 ms, as stereo: it counts its samples.
+/// How far the test's sound counts, up to nearly full scale.
+const COUNT: u64 = 8_000;
+/// How far a received sample may be from the one sent, in steps of 16 bits.
+/// NDI carries sound as 16 bits, scaled to the loudest sample of each block
+/// of 20 ms, and what lies between two steps is lost: up to one step on
+/// Windows and one and a half on Linux (measured with 6.3.2 at seven levels,
+/// both signs). On macOS it isn't measured yet.
+const SOUND_ERROR: f32 = 1.5;
+
+/// Sample `k` of the test's sound: the count, in fours of 16 bits, so that it
+/// can be read whatever the transport loses; every other one is negative.
+fn sample(k: u64) -> f32 {
+    let count = (k % COUNT) as f32 / 8_192.0;
+    if k % 2 == 0 { count } else { -count }
+}
+
+/// The sound of 20 ms, as stereo.
 fn sound(n: u64) -> Vec<f32> {
-    (n * 960..(n + 1) * 960).flat_map(|k| [(k % 24_000) as f32 / 32_768.0; 2]).collect()
+    (n * 960..(n + 1) * 960).flat_map(|k| [sample(k); 2]).collect()
 }
 
 /// The sender's program.
@@ -106,7 +122,7 @@ fn case((w, h): (u32, u32), rate: (u64, u64)) -> Vec<String> {
                 }
                 got.push(n.unwrap_or(0));
             }
-            Capture::Audio { pcm, .. } => samples.extend(pcm.iter().step_by(2).map(|s| (s * 32_768.0).round() as i64)),
+            Capture::Audio { pcm, .. } => samples.extend(pcm.iter().step_by(2).copied()),
             _ => {}
         }
         assert!(got.len() < 10_000);
@@ -121,9 +137,15 @@ fn case((w, h): (u32, u32), rate: (u64, u64)) -> Vec<String> {
     if !got.is_sorted_by(|a, b| a < b) {
         wrong.push("pictures out of order or twice".into());
     }
-    let breaks = samples.windows(2).filter(|w| (w[1] - w[0]).rem_euclid(24_000) != 1).count();
+    let counts: Vec<u64> = samples.iter().map(|s: &f32| (s.abs() * 8_192.0).round() as u64).collect();
+    let breaks = counts.windows(2).filter(|w| w[1] != (w[0] + 1) % COUNT).count();
     if breaks > 0 || (samples.len() as u64) < (SECS - JOINING) * 48_000 {
         wrong.push(format!("{} samples of sound, broken in {breaks} places", samples.len()));
+    }
+    let error = samples.iter().zip(&counts).map(|(s, k)| (s - sample(*k)).abs() * 32_768.0).fold(0.0, f32::max);
+    eprintln!("the sound is at most {error:.2} steps of 16 bits from what was sent");
+    if error > SOUND_ERROR {
+        wrong.push(format!("the sound is up to {error:.2} steps of 16 bits from what was sent"));
     }
     wrong.into_iter().map(|w| format!("{h}p at {rate:?}: {w}")).collect()
 }
