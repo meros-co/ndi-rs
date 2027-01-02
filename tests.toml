@@ -1,0 +1,20 @@
+# What the tests need of the machine, for a runner that runs them side by side.
+# A test program that isn't named here takes one core. The last entry that fits
+# a test counts.
+
+[[test]]
+name = "meros-ndi/*"
+network = true
+
+# They play in real time.
+[[test]]
+name = "meros-ndi/real_streams"
+each = true
+network = true
+cores = 2
+secs = 12
+[[test]]
+name = "meros-ndi/real_streams::*2160p*"
+network = true
+cores = 4
+secs = 13

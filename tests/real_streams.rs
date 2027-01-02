@@ -16,7 +16,7 @@ const SECS: u64 = 10;
 /// What the SDK may lose of the first pictures after joining (s).
 const JOINING: u64 = 1;
 
-/// One at a time: they run in real time.
+/// One at a time in one process, as they run in real time.
 static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// See `loopback.rs`.
@@ -63,6 +63,9 @@ fn sender_program() {
         assert!(Instant::now() < deadline, "the receiver never came");
         std::thread::sleep(Duration::from_millis(10));
     }
+    // One sent while the connection is being made arrives twice: as the latest
+    // picture there is, and as the next.
+    std::thread::sleep(Duration::from_millis(300));
     let (mut px, start, mut blocks) = (Vec::new(), Instant::now(), 0);
     for n in 0..SECS * num / den {
         clip.draw(n, false, &mut px);
@@ -135,7 +138,8 @@ fn case((w, h): (u32, u32), rate: (u64, u64)) -> Vec<String> {
         wrong.push(format!("missing {missing:?}"));
     }
     if !got.is_sorted_by(|a, b| a < b) {
-        wrong.push("pictures out of order or twice".into());
+        let back: Vec<_> = got.windows(2).enumerate().filter(|(_, w)| w[1] <= w[0]).map(|(i, w)| (i, w[0], w[1])).collect();
+        wrong.push(format!("pictures out of order or twice (the how manieth, before, then): {back:?}"));
     }
     let counts: Vec<u64> = samples.iter().map(|s: &f32| (s.abs() * 8_192.0).round() as u64).collect();
     let breaks = counts.windows(2).filter(|w| w[1] != (w[0] + 1) % COUNT).count();
@@ -150,18 +154,29 @@ fn case((w, h): (u32, u32), rate: (u64, u64)) -> Vec<String> {
     wrong.into_iter().map(|w| format!("{h}p at {rate:?}: {w}")).collect()
 }
 
-/// Every case runs, and all that is wrong is said at the end.
-fn cases(size: (u32, u32), rates: &[(u64, u64)]) {
-    let wrong: Vec<String> = rates.iter().flat_map(|r| case(size, *r)).collect();
+/// Says all that is wrong.
+fn check(size: (u32, u32), rate: (u64, u64)) {
+    let wrong = case(size, rate);
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
 }
 
-#[test]
-fn every_picture_arrives_at_1080p() {
-    cases((1920, 1080), &[(60, 1), (30, 1), (25, 1), (50, 1), (30_000, 1001), (60_000, 1001)]);
+/// A test for each case, so that a runner can run them side by side.
+macro_rules! cases {
+    ($($name:ident: $run:expr;)*) => {$(
+        #[test]
+        fn $name() {
+            $run;
+        }
+    )*};
 }
 
-#[test]
-fn every_picture_arrives_at_2160p() {
-    cases((3840, 2160), &[(30, 1), (60, 1)]);
+cases! {
+    every_picture_arrives_at_1080p60: check((1920, 1080), (60, 1));
+    every_picture_arrives_at_1080p30: check((1920, 1080), (30, 1));
+    every_picture_arrives_at_1080p25: check((1920, 1080), (25, 1));
+    every_picture_arrives_at_1080p50: check((1920, 1080), (50, 1));
+    every_picture_arrives_at_1080p29_97: check((1920, 1080), (30_000, 1001));
+    every_picture_arrives_at_1080p59_94: check((1920, 1080), (60_000, 1001));
+    every_picture_arrives_at_2160p30: check((3840, 2160), (30, 1));
+    every_picture_arrives_at_2160p60: check((3840, 2160), (60, 1));
 }
