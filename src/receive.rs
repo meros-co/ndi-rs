@@ -3,6 +3,8 @@
 
 #[cfg(has_ndi)]
 use crate::{ffi, quietly};
+#[cfg(has_ndi)]
+use std::time::{Duration, Instant};
 
 #[cfg(all(has_ndi, any(target_os = "ios", target_os = "tvos")))]
 #[used]
@@ -84,18 +86,30 @@ fn micros(timestamp: i64) -> i64 {
     timestamp / 10
 }
 
+/// How long a source has to stay on the list after a lost connection for what
+/// answers at its address to be taken for it: one that has just gone is still
+/// on it for a moment.
+#[cfg(has_ndi)]
+const LISTED_FOR: Duration = Duration::from_millis(300);
+
 /// A connection to one NDI source by name.
 pub struct Receiver {
     #[cfg(has_ndi)]
     recv: ffi::NDIlib_recv_instance_t,
     #[cfg(has_ndi)]
     name: std::ffi::CString,
-    /// Runs while there is no connection.
+    /// Says which source is where.
     #[cfg(has_ndi)]
-    finder: Option<crate::Finder>,
+    finder: crate::Finder,
     /// The address NDI was told last.
     #[cfg(has_ndi)]
     address: Option<std::ffi::CString>,
+    /// When the connection to it was lost, until what answers there is known
+    /// to be the source.
+    #[cfg(has_ndi)]
+    lost: Option<Instant>,
+    #[cfg(has_ndi)]
+    connected: bool,
     /// Dropped after the SDK's part is gone.
     #[cfg(all(has_ndi, target_os = "android"))]
     _discovery: std::sync::Arc<crate::discovery::Discovery>,
@@ -106,8 +120,8 @@ unsafe impl Send for Receiver {}
 
 impl Receiver {
     /// Connects to `source_name` (as returned by
-    /// [`discover_sources`](crate::discover_sources)). The SDK connects in
-    /// the background; frames follow from [`capture`](Self::capture).
+    /// [`discover_sources`](crate::discover_sources)). It is looked for and
+    /// connected to by [`capture`](Self::capture), which then has its frames.
     pub fn connect(source_name: &str, bandwidth: Bandwidth) -> Result<Self, String> {
         #[cfg(has_ndi)]
         unsafe {
@@ -117,13 +131,9 @@ impl Receiver {
             }
             #[cfg(target_os = "android")]
             let discovery = crate::discovery::Discovery::keep();
-            let c_name = CString::new(source_name).unwrap_or_default();
-            let source = ffi::NDIlib_source_t {
-                p_ndi_name: c_name.as_ptr(),
-                __bindgen_anon_1: Default::default(),
-            };
             let create = ffi::NDIlib_recv_create_v3_t {
-                source_to_connect_to: source,
+                // `look_up` names it.
+                source_to_connect_to: Default::default(),
                 color_format: ffi::NDIlib_recv_color_format_fastest,
                 bandwidth: match bandwidth {
                     Bandwidth::Highest => ffi::NDIlib_recv_bandwidth_highest,
@@ -132,15 +142,18 @@ impl Receiver {
                 allow_video_fields: false,
                 p_ndi_recv_name: std::ptr::null(),
             };
+            let finder = crate::Finder::new()?;
             let recv = quietly(|| ffi::NDIlib_recv_create_v3(&create));
             if recv.is_null() {
                 return Err("NDIlib_recv_create_v3 failed".into());
             }
             Ok(Self {
                 recv,
-                name: c_name,
-                finder: None,
+                name: CString::new(source_name).unwrap_or_default(),
+                finder,
                 address: None,
+                lost: None,
+                connected: false,
                 #[cfg(target_os = "android")]
                 _discovery: discovery,
             })
@@ -152,34 +165,71 @@ impl Receiver {
         }
     }
 
-    /// While there is no connection, tells NDI the source's current address.
-    /// By the name alone it first tries the address it knew, and when the
-    /// source has started again since, the right one only 4 s later.
+    /// Has NDI connect to where the source is now, and only there. By its name
+    /// alone NDI first tries the address it knew: when the source has started
+    /// again since, it takes 4 s to find the right one, and when another
+    /// source has that address now, NDI takes it for this one.
     #[cfg(has_ndi)]
     fn look_up(&mut self) {
-        if self.connections() > 0 {
-            self.finder = None;
-            return;
+        let connected = self.open_connections() > 0;
+        let (listed, others) = self.finder.whose(&self.name, self.address.as_deref());
+        if self.connected && !connected {
+            self.lost = Some(Instant::now());
         }
-        if self.finder.is_none() {
-            self.finder = crate::Finder::new().ok();
-            self.address = None;
+        self.connected = connected;
+        let other = listed != self.address;
+        if others || (other && (!connected || self.lost.is_some())) {
+            self.go_to(listed);
+        } else if connected && self.lost.is_some_and(|l| l.elapsed() >= LISTED_FOR) {
+            self.lost = None;
         }
-        let found = self.finder.as_ref().and_then(|f| f.address(&self.name));
-        if found.is_none() || found == self.address {
-            return;
-        }
-        self.address = found;
+    }
+
+    /// Connects to an address, or to none.
+    #[cfg(has_ndi)]
+    fn go_to(&mut self, address: Option<std::ffi::CString>) {
+        self.address = address;
+        (self.lost, self.connected) = (None, false);
         let mut source = ffi::NDIlib_source_t { p_ndi_name: self.name.as_ptr(), __bindgen_anon_1: Default::default() };
-        source.__bindgen_anon_1.p_url_address = self.address.as_ref().map_or(std::ptr::null(), |a| a.as_ptr());
-        unsafe { ffi::NDIlib_recv_connect(self.recv, &source) };
+        match &self.address {
+            Some(address) => {
+                source.__bindgen_anon_1.p_url_address = address.as_ptr();
+                unsafe { ffi::NDIlib_recv_connect(self.recv, &source) };
+            }
+            None => unsafe { ffi::NDIlib_recv_connect(self.recv, std::ptr::null()) },
+        }
+    }
+
+    #[cfg(has_ndi)]
+    fn open_connections(&self) -> i32 {
+        unsafe { ffi::NDIlib_recv_get_no_connections(self.recv) }
     }
 
     /// Waits up to `timeout_ms` for the next video or audio frame.
     pub fn capture(&mut self, timeout_ms: u32) -> Capture {
         #[cfg(has_ndi)]
-        self.look_up();
-        #[cfg(has_ndi)]
+        {
+            let end = Instant::now() + Duration::from_millis(timeout_ms.into());
+            loop {
+                self.look_up();
+                let left = end.saturating_duration_since(Instant::now()).as_millis() as u32;
+                // In short waits, as NDI doesn't say when a connection ends.
+                let wait = left.min(10);
+                match self.next(wait) {
+                    Capture::Nothing if left > wait => {}
+                    got => return got,
+                }
+            }
+        }
+        #[cfg(not(has_ndi))]
+        {
+            let _ = timeout_ms;
+            Capture::Error
+        }
+    }
+
+    #[cfg(has_ndi)]
+    fn next(&mut self, timeout_ms: u32) -> Capture {
         unsafe {
             let mut video: ffi::NDIlib_video_frame_v2_t = Default::default();
             let mut audio: ffi::NDIlib_audio_frame_v3_t = Default::default();
@@ -190,6 +240,15 @@ impl Receiver {
                 std::ptr::null_mut(),
                 timeout_ms,
             );
+            if self.lost.is_some() {
+                // Not known to be the source's.
+                if frame_type == ffi::NDIlib_frame_type_audio {
+                    ffi::NDIlib_recv_free_audio_v3(self.recv, &audio);
+                } else if frame_type == ffi::NDIlib_frame_type_video {
+                    ffi::NDIlib_recv_free_video_v2(self.recv, &video);
+                }
+                return Capture::Nothing;
+            }
             if frame_type == ffi::NDIlib_frame_type_audio {
                 // NDI delivers planar float; the SDK util converts to
                 // interleaved float. Then free the source frame.
@@ -235,11 +294,6 @@ impl Receiver {
                 Capture::Nothing
             }
         }
-        #[cfg(not(has_ndi))]
-        {
-            let _ = timeout_ms;
-            Capture::Error
-        }
     }
 }
 
@@ -263,15 +317,13 @@ impl Receiver {
         }
     }
 
-    /// How many connections to the source are open: 0 until the SDK has found
-    /// it, and again when it is gone, though a source that sends nothing keeps
-    /// them. The SDK goes on looking for it either way. Always 0 without the
-    /// SDK.
+    /// How many connections to the source are open: 0 until it has been found,
+    /// and again when it is gone, though a source that sends nothing keeps
+    /// them. [`capture`](Self::capture) goes on looking for it either way.
+    /// Always 0 without the SDK.
     pub fn connections(&self) -> i32 {
         #[cfg(has_ndi)]
-        unsafe {
-            ffi::NDIlib_recv_get_no_connections(self.recv)
-        }
+        if self.lost.is_some() { 0 } else { self.open_connections() }
         #[cfg(not(has_ndi))]
         0
     }

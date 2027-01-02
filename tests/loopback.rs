@@ -278,6 +278,65 @@ fn a_source_that_starts_again_is_found_at_once() {
     }
 }
 
+/// Another source that starts when one ends gets its address. Once discovery
+/// knows that the first one is gone, neither who had it nor who asks for it by
+/// name sees the other's pictures; and it is there again when it is back.
+#[test]
+fn a_source_that_takes_the_address_of_another_is_not_taken_for_it() {
+    allowed();
+    let (w, h) = (1920, 1080);
+    let (first, second) = (uyvy_grey(w, h), [0x80u8, 0xEB].repeat((w * h) as usize));
+    let names = ["first", "second"].map(|n| format!("{n}-{}", std::process::id()));
+    let mut sender = Sender::new(&names[0]).unwrap();
+    let is_it = |s: &str| s.ends_with(&format!("({})", names[0]));
+    let full = Finder::new().unwrap().wait_for(15_000, is_it).expect("sender not discovered");
+    // When each picture came, and whether it is the second source's.
+    let receive = |over: Arc<std::sync::atomic::AtomicBool>| {
+        let mut recv = Receiver::connect(&full, Bandwidth::Highest).unwrap();
+        let got: Arc<Mutex<Vec<(Instant, bool)>>> = Arc::default();
+        let all = got.clone();
+        let thread = std::thread::spawn(move || {
+            while !over.load(std::sync::atomic::Ordering::Relaxed) {
+                if let Capture::Video { data, .. } = recv.capture(100) {
+                    all.lock().unwrap().push((Instant::now(), data[1] > 0xB0));
+                }
+            }
+        });
+        (got, thread)
+    };
+    let over: Arc<std::sync::atomic::AtomicBool> = Arc::default();
+    let (had, had_thread) = receive(over.clone());
+    for round in 0..3 {
+        let back = Instant::now();
+        while had.lock().unwrap().last().is_none_or(|p| p.0 < back) {
+            assert!(back.elapsed() < Duration::from_secs(5), "round {round}: no picture");
+            sender.send_video(&first, w, h, false, 30, 1, 0);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        drop(sender);
+        let gone = Instant::now();
+        let mut other = Sender::new(&names[1]).unwrap();
+        let asked_over: Arc<std::sync::atomic::AtomicBool> = Arc::default();
+        let (asked, asked_thread) = receive(asked_over.clone());
+        while gone.elapsed() < Duration::from_secs(4) {
+            other.send_video(&second, w, h, false, 30, 1, 0);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        asked_over.store(true, std::sync::atomic::Ordering::Relaxed);
+        asked_thread.join().unwrap();
+        let wrong = |got: &Mutex<Vec<(Instant, bool)>>| -> Vec<Duration> {
+            let got = got.lock().unwrap();
+            got.iter().filter(|p| p.1).map(|p| p.0 - gone).filter(|t| *t > Duration::from_millis(500)).collect()
+        };
+        let (had, asked) = (wrong(&had), wrong(&asked));
+        assert!(had.is_empty(), "round {round}: who had the first source got {} pictures of the second: {had:?}", had.len());
+        assert!(asked.is_empty(), "round {round}: who asked for the first source got {} pictures of the second: {asked:?}", asked.len());
+        sender = Sender::new(&names[0]).unwrap();
+    }
+    over.store(true, std::sync::atomic::Ordering::Relaxed);
+    had_thread.join().unwrap();
+}
+
 /// A receiver has no connection to a source that isn't there, has one to a
 /// source that has sent nothing yet, and loses it when the source goes.
 #[test]
