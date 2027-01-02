@@ -2,6 +2,8 @@
 //! normally run it on a dedicated thread.
 
 #[cfg(has_ndi)]
+use crate::find::Place;
+#[cfg(has_ndi)]
 use crate::{ffi, quietly};
 #[cfg(has_ndi)]
 use std::time::{Duration, Instant};
@@ -88,9 +90,13 @@ fn micros(timestamp: i64) -> i64 {
 
 /// How long a source has to stay on the list after a lost connection for what
 /// answers at its address to be taken for it: one that has just gone is still
-/// on it for a moment.
+/// on it for a moment, on Linux for longer than half a second. (One that went
+/// and is listed anew is taken at once.)
 #[cfg(has_ndi)]
-const LISTED_FOR: Duration = Duration::from_millis(300);
+const LISTED_FOR: Duration = Duration::from_secs(2);
+/// The same while another source is listed at the same place.
+#[cfg(has_ndi)]
+const SHARED_FOR: Duration = Duration::from_secs(5);
 
 /// A connection to one NDI source by name.
 pub struct Receiver {
@@ -172,15 +178,15 @@ impl Receiver {
     #[cfg(has_ndi)]
     fn look_up(&mut self) {
         let connected = self.open_connections() > 0;
-        let (listed, others) = self.finder.whose(&self.name, self.address.as_deref());
+        let (listed, place) = self.finder.whose(&self.name, self.address.as_deref());
         if self.connected && !connected {
             self.lost = Some(Instant::now());
         }
         self.connected = connected;
         let other = listed != self.address;
-        if others || (other && (!connected || self.lost.is_some())) {
+        if place == Place::Anothers || (other && (!connected || self.lost.is_some())) {
             self.go_to(listed);
-        } else if connected && self.lost.is_some_and(|l| l.elapsed() >= LISTED_FOR) {
+        } else if connected && self.lost.is_some_and(|l| l.elapsed() >= if place == Place::Shared { SHARED_FOR } else { LISTED_FOR }) {
             self.lost = None;
         }
     }

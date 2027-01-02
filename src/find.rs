@@ -2,7 +2,9 @@
 //! network current, and [`watch_sources`], which reports the list on its own
 //! thread whenever a source appears or goes away.
 
-use std::ffi::{CStr, CString};
+#[cfg(any(has_ndi, test))]
+use std::ffi::CStr;
+use std::ffi::CString;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
@@ -176,11 +178,13 @@ impl Shared {
     }
 }
 
+#[cfg(any(has_ndi, test))]
 /// The port of an address ("192.168.1.5:5961").
 fn port(address: &CStr) -> Option<&[u8]> {
     address.to_bytes().rsplit(|b| *b == b':').next()
 }
 
+#[cfg(any(has_ndi, test))]
 /// Whether two sources, by name ("MACHINE (Source)") and address, are at the
 /// same port of a machine, which can be listed by any of its addresses.
 fn same_place(a: (&CStr, &CStr), b: (&CStr, &CStr)) -> bool {
@@ -188,15 +192,31 @@ fn same_place(a: (&CStr, &CStr), b: (&CStr, &CStr)) -> bool {
     a.1 == b.1 || (port(a.1) == port(b.1) && machine(a.0) == machine(b.0))
 }
 
-/// The address listed under `name`, and whether another source has the place
-/// at `address` instead.
-fn whose(listed: &Listed, name: &CStr, address: Option<&CStr>) -> (Option<CString>, bool) {
+#[cfg(any(has_ndi, test))]
+/// Who is at the place of a source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Place {
+    /// Nobody else that is listed.
+    Its,
+    /// Another source is listed there, too: one of the two has just left.
+    Shared,
+    /// Another source instead.
+    Anothers,
+}
+
+#[cfg(any(has_ndi, test))]
+/// The address listed under `name`, and who is at the place at `address`.
+fn whose(listed: &Listed, name: &CStr, address: Option<&CStr>) -> (Option<CString>, Place) {
     let known = || listed.iter().map(|(n, a)| (n.as_c_str(), a.as_c_str())).filter(|s| !s.1.is_empty());
     let own = known().find(|s| s.0 == name).map(|s| s.1);
-    let others = address.is_some_and(|address| {
-        own.is_none_or(|own| port(own) != port(address)) && known().any(|s| s.0 != name && same_place((name, address), s))
-    });
-    (own.map(CStr::to_owned), others)
+    let another = address.is_some_and(|address| known().any(|s| s.0 != name && same_place((name, address), s)));
+    let gone = address.is_some_and(|address| own.is_none_or(|own| port(own) != port(address)));
+    let place = match (another, gone) {
+        (false, _) => Place::Its,
+        (true, false) => Place::Shared,
+        (true, true) => Place::Anothers,
+    };
+    (own.map(CStr::to_owned), place)
 }
 
 /// Keeps NDI discovery running for as long as it lives, so the list is
@@ -227,10 +247,10 @@ impl Finder {
         self.shared.state().listed.iter().map(|s| s.0.to_string_lossy().into_owned()).collect()
     }
 
-    /// The address now listed under `name`, and whether another source has
-    /// the place at `address` instead.
+    /// The address now listed under `name`, and who is at the place at
+    /// `address`.
     #[cfg(has_ndi)]
-    pub(crate) fn whose(&self, name: &CStr, address: Option<&CStr>) -> (Option<CString>, bool) {
+    pub(crate) fn whose(&self, name: &CStr, address: Option<&CStr>) -> (Option<CString>, Place) {
         whose(&self.shared.state().listed, name, address)
     }
 
@@ -344,16 +364,16 @@ mod tests {
     fn another_source_in_the_place_of_one_is_seen() {
         let (camera, at) = (c"STUDIO (Camera)", c"192.168.1.5:5961");
         let slides = (c"STUDIO (Slides)", c"10.0.0.5:5961");
-        assert_eq!(whose(&listed(&[(camera, at)]), camera, None), (Some(at.to_owned()), false));
-        assert_eq!(whose(&listed(&[(camera, at)]), camera, Some(at)), (Some(at.to_owned()), false));
+        assert_eq!(whose(&listed(&[(camera, at)]), camera, None), (Some(at.to_owned()), Place::Its));
+        assert_eq!(whose(&listed(&[(camera, at)]), camera, Some(at)), (Some(at.to_owned()), Place::Its));
         // Gone, and with another in its place.
-        assert_eq!(whose(&listed(&[]), camera, Some(at)), (None, false));
-        assert_eq!(whose(&listed(&[slides]), camera, Some(at)), (None, true));
+        assert_eq!(whose(&listed(&[]), camera, Some(at)), (None, Place::Its));
+        assert_eq!(whose(&listed(&[slides]), camera, Some(at)), (None, Place::Anothers));
         // Back elsewhere.
         let back = c"192.168.1.5:5962";
-        assert_eq!(whose(&listed(&[slides, (camera, back)]), camera, Some(at)), (Some(back.to_owned()), true));
-        // The other one has just left the place, and is still listed.
-        assert_eq!(whose(&listed(&[slides, (camera, at)]), camera, Some(at)), (Some(at.to_owned()), false));
+        assert_eq!(whose(&listed(&[slides, (camera, back)]), camera, Some(at)), (Some(back.to_owned()), Place::Anothers));
+        // One of them has just left the place, and is still listed.
+        assert_eq!(whose(&listed(&[slides, (camera, at)]), camera, Some(at)), (Some(at.to_owned()), Place::Shared));
     }
 
     /// The first one never answers again after its first list.
